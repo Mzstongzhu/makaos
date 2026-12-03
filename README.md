@@ -670,6 +670,19 @@ docs/                  additional documentation
 
 ---
 
+## Acknowledgements
+
+MAKAOS is an AI-assisted operating system project initiated and maintained by its repository owner.
+
+Its development references the pseudocode, technical explanations, and design concepts of Haribote OS (the educational operating system presented in *30日でできる！OS自作入門*).
+
+OSASK is the primary technical reference for future development when the Haribote OS materials do not provide sufficient guidance.
+
+The implementation is developed with AI assistance under the maintainer's direction. MAKAOS is an independent project and is not an official OSASK or Haribote OS release.
+
+Third-party code, documentation, and assets remain subject to their respective licenses.
+
+---
 ## License
 
 MAKAOS is released under **0BSD**, which means you can use, copy, modify and
