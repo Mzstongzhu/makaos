@@ -562,6 +562,26 @@ color 14 1     // yellow on blue
 color 7 0      // back to the default
 ```
 
+### Extended key handling
+
+Scancode set 1 sends the arrow and paging keys as two bytes: `0xE0` followed by
+the code. The release of such a key is `0xE0` followed by the code with bit 7
+set, so the prefix arrives *before* the handler can tell a press from a release.
+
+An earlier version checked for a release code first. The `0xE0` byte set an
+"extended" flag, and the release byte then returned early without clearing it,
+so the flag survived into the *next* keystroke: one arrow-key press made the
+following character vanish, which is why `Up`, `Down`, `PgUp` and `PgDn` all
+looked dead and typing after them lost a letter.
+
+The flag is now consumed on both paths, so it cannot outlive the byte it
+belongs to.
+
+Tab completes to the longest common prefix of all matching commands, the way a
+shell does. `he` + Tab used to only print a list, because `help` and `hexdump`
+both start that way and the keystroke made no progress.
+
+---
 ### Keyboard shortcuts
 
 | Key | Meaning |

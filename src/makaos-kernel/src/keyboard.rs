@@ -167,25 +167,48 @@ fn special(sc: u8, extended: bool) -> Option<u8> {
 }
 
 /// Called from the IRQ 1 handler: read one scancode and queue what it implies.
+///
+/// Scancode set 1 sends extended keys as two bytes: `0xE0` followed by the
+/// actual code. The release of such a key is `0xE0` followed by the code with
+/// bit 7 set, so the prefix arrives *before* the handler knows whether what
+/// follows is a press or a release.
+///
+/// That ordering is the whole difficulty. An earlier version handled the
+/// release check first, which meant `0xE0` set the extended flag and the
+/// release byte then returned early without clearing it. The flag stayed set,
+/// and the *next* ordinary keypress was consumed as an unknown extended code
+/// and dropped. One arrow-key press quietly broke the keyboard until the flag
+/// happened to be reset: `up`, `down`, `pageup`, `pagedown` all appeared dead,
+/// and typing a letter right after pressing one of them lost that letter.
+///
+/// The fix is to consume the extended flag on *both* paths, so the state can
+/// never survive past the byte it belongs to.
 pub fn irq1_handler() {
     let sc = unsafe { inb(0x60) };
 
-    // Release codes have the high bit set.
-    if sc & 0x80 != 0 {
-        match sc & 0x7F {
-            0x2A | 0x36 => SHIFT.store(false, Ordering::Relaxed),
-            0x1D => CTRL.store(false, Ordering::Relaxed),
-            _ => {}
-        }
-        return;
-    }
-
+    // An E0 prefix: the next byte is the real code, press or release.
     if sc == 0xE0 {
         EXTENDED.store(true, Ordering::Relaxed);
         return;
     }
 
+    // Consume the prefix state now, whatever this byte turns out to be. Taking
+    // it here rather than after the release check is what keeps the flag from
+    // leaking into the following keystroke.
     let extended = EXTENDED.swap(false, Ordering::Relaxed);
+
+    // Release codes have bit 7 set. Modifier state is the only thing a release
+    // changes: there is no "key up" event for the shell to act on.
+    if sc & 0x80 != 0 {
+        if !extended {
+            match sc & 0x7F {
+                0x2A | 0x36 => SHIFT.store(false, Ordering::Relaxed),
+                0x1D => CTRL.store(false, Ordering::Relaxed),
+                _ => {}
+            }
+        }
+        return;
+    }
 
     if extended {
         if let Some(k) = special(sc, true) {

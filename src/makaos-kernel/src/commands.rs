@@ -38,11 +38,43 @@ pub fn complete(prefix: &str) -> Completion {
     if prefix.is_empty() {
         return Completion::Many;
     }
-    let mut it = cmdtable::all_names().filter(|n| n.starts_with(prefix));
-    match (it.next(), it.next()) {
-        (None, _) => Completion::None,
-        (Some(one), None) => Completion::One(String::from_str(one)),
-        _ => Completion::Many,
+
+    // Collect the matches first: the common-prefix scan needs all of them, and
+    // the table is small enough that two passes cost nothing.
+    let mut first: Option<&str> = None;
+    let mut count = 0usize;
+    for name in cmdtable::all_names().filter(|n| n.starts_with(prefix)) {
+        if first.is_none() {
+            first = Some(name);
+        }
+        count += 1;
+    }
+
+    let Some(first) = first else {
+        return Completion::None;
+    };
+    if count == 1 {
+        return Completion::One(String::from_str(first));
+    }
+
+    // Several commands share the prefix: complete to what they have in common.
+    // A shell does this, and it beats doing nothing -- typing \he\ and pressing
+    // Tab used to only print a list, because \help\ and \hexdump\ both start
+    // that way, so the keystroke made no progress at all.
+    let mut common = first.len();
+    for name in cmdtable::all_names().filter(|n| n.starts_with(prefix)) {
+        let mut i = 0;
+        while i < common && i < name.len() && name.as_bytes()[i] == first.as_bytes()[i] {
+            i += 1;
+        }
+        common = i;
+    }
+
+    if common > prefix.len() {
+        Completion::One(String::from_str(&first[..common]))
+    } else {
+        // Already at the common prefix: the user needs the list to choose.
+        Completion::Many
     }
 }
 
