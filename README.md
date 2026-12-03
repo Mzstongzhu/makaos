@@ -6,6 +6,35 @@
 
 ---
 
+## How this code was written
+
+**The source code in this repository was written by an AI model:
+DeepSeek V4.1 Flash, through the DeepSeek Harness.**
+
+A human directed the work: chose the goals, ran the builds, tested on real
+hardware and against real firmware, reported what broke, and decided what to
+build next. The model wrote the code and the debugging. Every claim in this
+README about behaviour was checked by actually running the system -- the
+serial logs, the QEMU screenshots and the shell transcripts quoted here come
+from real runs, not from the model's expectations.
+
+That distinction matters when reading this repository:
+
+* **The design is the model's.** Where a choice looks odd, the reasoning is
+  usually written next to it, and several of those comments record a bug that
+  was hit and fixed rather than a plan that was followed.
+* **The verification is real.** Bugs found along the way include a stack frame
+  written in the wrong order, an IDT selector hard-coded to the wrong value,
+  a filesystem superblock placed on top of the boot loader, and a Python slice
+  assignment that silently did nothing. Each is documented where it happened.
+* **It is not finished.** The AHCI driver does not work; see
+  [Known limitations](#known-limitations). A model wrote that too, and reports
+  it rather than hiding it.
+
+If you are evaluating whether to trust this code, treat it the way you would
+treat any unfamiliar contribution: read it, build it, run it.
+
+---
 ## What it is
 
 MAKAOS boots through UEFI firmware, hands control to Limine, and starts a
@@ -689,7 +718,16 @@ combined distribution: the kernel is 0BSD, the bootloader stays BSD-2-Clause.
 
 ### Attribution
 
-The cooperative scheduler and the filesystem layout were designed after reading
-about **OSASK**, a small operating system by Hidemi Kawai. No code was copied;
-the ideas about keeping a system small enough to understand end to end were the
-starting point.
+**Written by:** DeepSeek V4.1 Flash, an AI model, driven through the DeepSeek
+Harness. A human set the goals, ran every build, tested on real firmware, and
+directed the debugging. See [How this code was written](#how-this-code-was-written).
+
+**Boot protocol:** the Limine bootloader, by Mintsuki and contributors. The
+protocol was reimplemented from the published specification (`limine.h`, 0BSD);
+no Limine source code was copied into the kernel.
+
+**Design ideas:** the cooperative scheduler and the filesystem layout were
+designed after reading about **OSASK**, a small operating system by Hidemi
+Kawai. No code was copied. The idea that carried over is that a system should
+stay small enough for one person to understand end to end, and that a small
+system can still be a real one rather than a demonstration.
