@@ -24,6 +24,7 @@ mod arch;
 mod ata;
 mod boot;
 mod cmdtable;
+mod credits;
 mod commands;
 mod debug;
 mod disk;

@@ -52,7 +52,10 @@ pub fn klog(msg: &str) {
 
 /// The greeting shown right after boot.
 pub fn boot_banner(sh: &mut crate::shell::Shell) {
-    sh.title("MAKAOS 1.0  -  a small, quiet machine.");
+    let mut t = String::from_str("MAKAOS ");
+    t.push_str(crate::credits::VERSION);
+    t.push_str("  -  a small, quiet machine.");
+    sh.title(t.as_str());
     sh.blank();
     sh.print("Type  help  and press Enter to see what it can do.");
     sh.hint("Up/Down recall what you typed, Tab completes a word, Esc clears it.");
@@ -65,6 +68,15 @@ pub fn boot_banner(sh: &mut crate::shell::Shell) {
     sh.print("A handy thing to try first:");
     sh.hint("   post      run a quick hardware self test");
     sh.hint("   sysinfo   show what this machine is made of");
+    sh.blank();
+
+    // The copyright line belongs in normal output, not behind a command: a
+    // system that only states its terms when asked is not really stating them.
+    sh.print(crate::credits::COPYRIGHT);
+    let mut l = String::from_str("License: ");
+    l.push_str(crate::credits::LICENSE);
+    sh.hint(l.as_str());
+    sh.hint("Type  license  for the full text,  credits  for third-party work.");
 
     klog("shell ready");
 }
@@ -96,6 +108,8 @@ pub fn execute(line: &str) {
         "help" => help(rest),
         "clear" => SHELL.lock().clear(),
         "about" => about(),
+        "license" => license(),
+        "credits" => credits(),
         "sysinfo" => sysinfo(),
         "post" => diag::post(),
         "lspci" => diag::lspci(),
@@ -279,20 +293,56 @@ fn usage_of(cmd: &str) -> Option<&'static str> {
 
 fn about() {
     let mut sh = SHELL.lock();
-    sh.title("MAKAOS");
+    let mut t = String::from_str("MAKAOS ");
+    t.push_str(crate::credits::VERSION);
+    t.push_str("  -  a small, quiet machine.");
+    sh.title(t.as_str());
     sh.print("A tiny text-only operating system written in Rust.");
-    sh.print("No windows, no mouse, no network: a screen and a keyboard.");
+    sh.print("No windows, no mouse, no network: a screen and a disk.");
     sh.blank();
     sh.print("It is useful for:");
     sh.hint("  checking whether a computer's hardware still works (post)");
     sh.hint("  reading what a machine is made of (sysinfo, lspci, cpu, mem)");
-    sh.hint("  reading the clock on the motherboard (date)");
+    sh.hint("  keeping notes on a disk that Windows can also read (write, xls)");
+    sh.hint("  running small ELF programs (run, xrun)");
     sh.blank();
-    sh.print("It never writes to any disk. Nothing you do here can break");
-    sh.print("the computer you are using it on.");
+    sh.print(crate::credits::PLATFORM);
     sh.blank();
-    sh.hint("Built on Limine and Rust. MIT licensed.");
+    sh.print(crate::credits::COPYRIGHT);
+    let mut l = String::from_str("License: ");
+    l.push_str(crate::credits::LICENSE);
+    sh.hint(l.as_str());
+    sh.hint("Type  license  for the full text,  credits  for third-party work.");
 }
+
+/// `license` - print the license the system is under.
+fn license() {
+    let mut sh = SHELL.lock();
+    sh.title("License");
+    sh.print(crate::credits::COPYRIGHT);
+    sh.blank();
+    for line in crate::credits::LICENSE_TEXT {
+        sh.print(line);
+    }
+    sh.blank();
+    sh.hint("The bootloader bundled with this system has its own license.");
+    sh.hint("Type  credits  to see it.");
+}
+
+/// `credits` - print third-party credits and the provenance of the code.
+fn credits() {
+    let mut sh = SHELL.lock();
+    sh.title("Credits");
+    for line in crate::credits::CREDITS {
+        sh.print(line);
+    }
+    sh.blank();
+    sh.print("How this code was written:");
+    for line in crate::credits::PROVENANCE {
+        sh.hint(line);
+    }
+}
+
 
 fn help(filter: &str) {
     let filter = filter.trim();

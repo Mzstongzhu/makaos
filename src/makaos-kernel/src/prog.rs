@@ -135,6 +135,21 @@ extern "C" fn api_getc() -> u64 {
     }
 }
 
+/// The version string, for programs that want to show it.
+extern "C" fn api_version() -> *const u8 {
+    crate::credits::VERSION.as_ptr()
+}
+
+/// The copyright line, NUL-terminated for use as a C string.
+extern "C" fn api_copyright() -> *const u8 {
+    crate::credits::COPYRIGHT.as_ptr()
+}
+
+/// The license name and a one-line summary.
+extern "C" fn api_license() -> *const u8 {
+    crate::credits::LICENSE.as_ptr()
+}
+
 /// The table handed to every program.
 #[repr(C)]
 pub struct Api {
@@ -148,6 +163,12 @@ pub struct Api {
     pub getc: extern "C" fn() -> u64,
     /// Leave the program and return to the shell. Never returns.
     pub exit: extern "C" fn(),
+    /// Version string.
+    pub version: extern "C" fn() -> *const u8,
+    /// Copyright line.
+    pub copyright: extern "C" fn() -> *const u8,
+    /// License name and summary.
+    pub license: extern "C" fn() -> *const u8,
 }
 
 pub static API: Api = Api {
@@ -160,6 +181,9 @@ pub static API: Api = Api {
     putc: api_putc,
     getc: api_getc,
     exit: api_exit,
+    version: api_version,
+    copyright: api_copyright,
+    license: api_license,
 };
 
 /// Address of the service table, in the form the program sees.

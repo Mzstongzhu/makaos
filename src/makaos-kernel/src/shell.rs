@@ -112,6 +112,12 @@ impl Shell {
     // --- output ---------------------------------------------------------
 
     pub fn print(&mut self, s: &str) {
+        // Mirror to the serial port. On a headless test rig the serial log is
+        // the only way to see what the shell said, and on real hardware it is
+        // the only way to capture output without a screenshot.
+        if !s.is_empty() {
+            crate::serial::log(s);
+        }
         self.print_colored(Color::LightGray, s);
     }
 
@@ -147,9 +153,15 @@ impl Shell {
         self.print_colored(Color::LightRed, s);
     }
     pub fn hint(&mut self, s: &str) {
+        if !s.is_empty() {
+            crate::serial::log(s);
+        }
         self.print_colored(Color::DarkGray, s);
     }
     pub fn title(&mut self, s: &str) {
+        if !s.is_empty() {
+            crate::serial::log(s);
+        }
         self.print_colored(Color::LightCyan, s);
     }
     pub fn accent(&mut self, s: &str) {

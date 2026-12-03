@@ -419,6 +419,31 @@ and no way to type a binary in. Until a small transfer routine exists, programs
 are placed at build time with `--seed`.
 
 ---
+### The system states its own license
+
+The copyright line is part of normal output, not something hidden behind a
+command:
+
+```
+MAKAOS 1.0  -  a small, quiet machine.
+...
+Copyright (C) 2026 MAKAOS contributors
+License: 0BSD (use, copy, modify and distribute freely, without attribution)
+```
+
+| Command | Shows |
+|---|---|
+| `about` | version, platform, copyright, license |
+| `license` | the full 0BSD text |
+| `credits` | Limine, Haribote OS and OSASK attribution, and how the code was written |
+
+The strings live in one module (`credits.rs`), so the claim the system makes
+about itself cannot drift away from the `LICENSE` file.
+
+Programs can show the same information: the service table exposes `version()`,
+`copyright()` and `license()`, each returning a C string.
+
+---
 ## Commands
 
 ### Getting started

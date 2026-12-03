@@ -10,6 +10,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("help", "list commands, or explain one: help <name>"),
     ("clear", "wipe the screen"),
     ("about", "what MAKAOS is and what it can do"),
+    ("license", "the license this system is under"),
+    ("credits", "third-party credits and provenance"),
     // --- machine information --------------------------------------------
     ("sysinfo", "CPU, memory, firmware and display"),
     ("post", "run a hardware self test and show results"),
