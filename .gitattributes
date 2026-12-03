@@ -1,0 +1,30 @@
+# Normalise line endings so the repository is consistent regardless of which
+# platform a contributor works on.
+#
+# Rust, Python, shell and config files are committed as LF; Windows scripts are
+# committed as CRLF because PowerShell 5.1 mis-reads LF-only scripts whose
+# content is not pure ASCII.
+* text=auto
+
+*.rs       text eol=lf
+*.py       text eol=lf
+*.toml     text eol=lf
+*.md       text eol=lf
+*.ld       text eol=lf
+*.conf     text eol=lf
+*.c        text eol=lf
+*.h        text eol=lf
+LICENSE    text eol=lf
+.gitignore text eol=lf
+
+*.ps1      text eol=crlf
+
+# Binaries: never touch them.
+*.efi      binary
+*.EFI      binary
+*.bin      binary
+*.sys      binary
+*.exe      binary
+*.elf      binary
+*.img      binary
+*.iso      binary

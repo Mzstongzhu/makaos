@@ -1,0 +1,33 @@
+[build]
+target = "x86_64-unknown-none"
+
+# Rustflags must live under the target table above; a duplicate [build]
+# rustflags list would silently win or lose depending on cargo's merge
+# rules. Keep exactly one place for link settings.
+#
+# ABOUT target-feature (important, do not remove the negatives):
+#
+#   MAKAOS must run on the oldest x86_64 CPUs and on every hypervisor,
+#   including VMware's default virtual CPU and old Core 2 / Athlon boxes.
+#   Those chips do not implement AVX, and a hypervisor that does not expose
+#   AVX reports a crashed guest as
+#
+#       "客户机操作系统已禁用 CPU"  /  "Guest OS has disabled CPU"
+#
+#   LLVM happily auto-vectorises plain integer loops into AVX (VEX-encoded)
+#   instructions even when the target baseline does not advertise AVX. The
+#   explicit "-avx,-avx2,..." list below stops that, keeping the whole kernel
+#   inside SSE2, which every x86_64 CPU is required to support.
+[target.x86_64-unknown-none]
+rustflags = [
+  "-C", "link-arg=-Tlinker.ld",
+  "-C", "link-arg=--nostdlib",
+  "-C", "link-arg=-no-pie",
+  "-C", "no-redzone=yes",
+  "-C", "relocation-model=static",
+  # Keep to the x86_64 baseline instruction set.
+  "-C", "target-feature=-avx,-avx2,-fma,-bmi1,-bmi2,-lzcnt,-popcnt,-sse3,-ssse3,-sse4.1,-sse4.2,-pclmulqdq,-aes,-rdrand,-xsave,-avx512f",
+]
+
+[net]
+offline = true

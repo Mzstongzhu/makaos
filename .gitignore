@@ -1,0 +1,29 @@
+# Rust build artefacts
+target/
+*.rlib
+*.rmeta
+
+# Images and build outputs
+# The bootable images are large; they are rebuilt from source rather than
+# committed. See README for the build commands.
+boot/*.img
+boot/*.iso
+
+# Examples: keep the source, drop the compiled ELF
+src/examples/**/*.elf
+
+# Temporary build products
+*.system
+*.tmp
+
+# Editor and OS noise
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+
+# Python cache
+__pycache__/
+*.pyc
