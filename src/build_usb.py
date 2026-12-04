@@ -130,13 +130,20 @@ class Fat32Builder:
         return bytes(blob)
 
     def build(self, tree):
-        """tree: dict mapping path components to bytes (file) or dict (dir)."""
+        """tree: dict mapping path components to bytes (file) or dict (dir).
+
+        Returns a bytearray containing only the used prefix of the volume:
+        boot sector, FSInfo, FATs, root directory, and any seeded file data.
+        The caller is responsible for writing this into a larger file or device
+        and extending to `self.total * SECTOR` bytes.
+        """
         # Allocate the root first so it is cluster 2.
         root = self.alloc(1)
         assert root == 2
         self._populate(root, tree)
 
-        img = bytearray(self.total * SECTOR)
+        used_prefix = (self.data_start * SECTOR) + len(self.data)
+        img = bytearray(used_prefix)
 
         bs = bytearray(512)
         bs[0:3] = b'\xEB\x58\x90'
@@ -232,11 +239,17 @@ def collect_tree(root_dir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', default=os.path.join(HERE, '..', '..', 'boot', 'makaos-usb.img'))
+    ap.add_argument('--out', default=os.path.join(HERE, '..', 'boot', 'makaos-usb.img'))
     ap.add_argument('--size-mb', type=int, default=1024,
                     help='total image size; the data partition takes what is left')
     ap.add_argument('--seed-dir', default=None,
                     help='copy this directory into the data partition')
+    ap.add_argument('--seed', action='append', default=[],
+                    metavar='NAME=PATH',
+                    help='write a file into the MKFS boot volume at build time, '
+                         'as NAME=PATH (repeatable). Without this the system '
+                         'volume has no superblock and the kernel reports '
+                         '"no MKFS volume (run \'format\')".')
     ap.add_argument('--kernel', default=os.path.join(
         HERE, 'makaos-kernel', 'target', 'x86_64-unknown-none', 'release', 'makaos-kernel'))
     ap.add_argument('--skip-system', action='store_true',
@@ -256,13 +269,19 @@ def main():
         print('reusing system image from %s' % out)
     else:
         tmp = out + '.system'
-        r = subprocess.run([
+        cmd = [
             sys.executable, os.path.join(HERE, 'mkefidisk.py'),
             '--kernel', args.kernel,
             '--limine', os.path.join(HERE, 'limine'),
             '--conf', os.path.join(HERE, 'limine.conf'),
             '--out', tmp, '--size-mb', str(SYSTEM_SIZE_MIB),
-        ], capture_output=True, text=True)
+        ]
+        # Seed the MKFS volume so a freshly flashed stick already carries
+        # programs; without a superblock the kernel cannot mount it and `ls`
+        # reports "filesystem not mounted".
+        for spec in args.seed:
+            cmd += ['--seed', spec]
+        r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             print(r.stdout)
             print(r.stderr)
@@ -282,25 +301,19 @@ def main():
         print('seeding data partition with %d entries from %s'
               % (len(tree), args.seed_dir))
     part = fb.build(tree)
+    data_size_mb = (data_sectors * SECTOR) // 1024 // 1024
     print('data partition  : %d MiB FAT32, %d clusters of %d bytes'
-          % (len(part) // 1024 // 1024, fb.clusters, fb.cluster_bytes))
+          % (data_size_mb, fb.clusters, fb.cluster_bytes))
 
     # --- assemble ---------------------------------------------------------
-    disk = bytearray(total_mb * 1024 * 1024)
-
-    # mkefidisk.py produces a complete single-partition disk: an MBR at LBA 0
-    # and the FAT16 filesystem at LBA 2048. Only the filesystem is wanted here;
-    # copying the whole image would place its MBR at the 1 MiB mark and bury the
-    # boot sector under 512 bytes of partition table.
+    # Write the final image sparsely: a small bytearray for the MBR and
+    # metadata blocks is built in memory, but the empty data area is created by
+    # seeking without filling it. This lets a 15 GB image fit on a machine that
+    # cannot allocate 15 GB of RAM at once.
     sys_part_offset = SYSTEM_OFFSET_MIB * 1024 * 1024 // SECTOR
     sys_fat_start = 2048                       # mkefidisk.py places it here
     sys_fat = sysimg[sys_fat_start * SECTOR:]
-
-    dest = sys_part_offset * SECTOR
-    # The FAT16 volume is exactly SYSTEM_SIZE_MIB minus the 1 MiB reserved for
-    # the partition table, so clamp to what was built.
-    disk[dest:dest + len(sys_fat)] = sys_fat
-    disk[data_offset_bytes:data_offset_bytes + len(part)] = part
+    sys_dest = sys_part_offset * SECTOR
 
     mbr = bytearray(512)
     # Partition 1: FAT16 LBA, the MAKAOS system.
@@ -321,9 +334,21 @@ def main():
     struct.pack_into('<I', e2, 12, data_sectors)
     mbr[462:478] = e2
     mbr[510:512] = b'\x55\xAA'
-    disk[0:512] = mbr
 
-    open(out, 'wb').write(disk)
+    total_bytes = total_mb * 1024 * 1024
+    with open(out, 'wb') as fh:
+        fh.write(mbr)
+        # System partition starts at 1 MiB.
+        fh.seek(sys_dest, 0)
+        fh.write(sys_fat)
+        # Data partition starts at 160 MiB.
+        fh.seek(data_offset_bytes, 0)
+        fh.write(part)
+        # Extend the file to the requested size; this creates a sparse file on
+        # NTFS and leaves any unwritten gaps as zero-filled.
+        fh.seek(total_bytes - 1, 0)
+        fh.write(b'\x00')
+
     print('')
     print('wrote %s (%d MiB)' % (out, total_mb))
     print('  partition 1 : FAT16  system, LBA %d' % (SYSTEM_OFFSET_MIB * 1024 * 1024 // SECTOR))

@@ -5,6 +5,7 @@
 //! byte for the shell. A small ring buffer decouples the interrupt from the
 //! consumer, so fast typing is not lost while the shell repaints.
 
+use crate::hotkey::{self, code as kc};
 use crate::port::{inb, outb};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,15 +20,52 @@ pub enum Key {
     Esc,
     Up,
     Down,
+    Left,
+    Right,
     PageUp,
     PageDown,
+    Home,
+    End,
     F1,
     F2,
     F3,
     F5,
     F10,
-    /// Ctrl+L, used as "clear the screen".
+    /// Ctrl+L, kept for callers that still decode an old queue byte.
     CtrlL,
+    /// Ctrl+S, "save" inside the editor.
+    CtrlS,
+    /// A configured shortcut from `hotkey::SHORTCUTS`, by table index.
+    Hotkey(usize),
+}
+
+impl Key {
+    /// The bare key code, used to look up function keys in the shortcut table.
+    pub fn code(self) -> u8 {
+        match self {
+            Key::Char(c) => c,
+            Key::Enter => K_ENTER,
+            Key::Backspace => K_BACKSPACE,
+            Key::Tab => K_TAB,
+            Key::Esc => K_ESC,
+            Key::Up => K_UP,
+            Key::Down => K_DOWN,
+            Key::Left => K_LEFT,
+            Key::Right => K_RIGHT,
+            Key::PageUp => K_PAGEUP,
+            Key::PageDown => K_PAGEDOWN,
+            Key::Home => K_HOME,
+            Key::End => K_END,
+            Key::F1 => K_F1,
+            Key::F2 => K_F2,
+            Key::F3 => K_F3,
+            Key::F5 => K_F5,
+            Key::F10 => K_F10,
+            Key::CtrlS => K_CTRL_S,
+            Key::CtrlL => K_CTRL_L,
+            Key::Hotkey(_) => 0,
+        }
+    }
 }
 
 struct Queue {
@@ -62,7 +100,48 @@ impl Queue {
 static mut QUEUE: Queue = Queue::new();
 static SHIFT: AtomicBool = AtomicBool::new(false);
 static CTRL: AtomicBool = AtomicBool::new(false);
+static ALT: AtomicBool = AtomicBool::new(false);
+static CAPS: AtomicBool = AtomicBool::new(false);
 static EXTENDED: AtomicBool = AtomicBool::new(false);
+
+/// Modifier bits for the shortcut table. Both Shift keys, both Ctrl keys and
+/// both Alt keys feed the same flags, so `Ctrl+Alt+Tab` works from either side.
+pub fn modifiers() -> u8 {
+    hotkey::mods(
+        SHIFT.load(Ordering::Relaxed),
+        CTRL.load(Ordering::Relaxed),
+        ALT.load(Ordering::Relaxed),
+    )
+}
+
+/// Whether Caps Lock is currently active. Read by the shell status bar and
+/// by `kbdlog`, so the user can see the state without guessing from the text.
+pub fn caps_on() -> bool {
+    CAPS.load(Ordering::Relaxed)
+}
+
+/// Send the keyboard LEDs (scroll/num/caps) to the controller.
+///
+/// Caps Lock is bit 2 in the LED byte. This is best-effort: a keyboard that
+/// does not acknowledge 0xED still types with the right case, it just has no
+/// light to show for it.
+fn update_leds() {
+    let leds: u8 = if caps_on() { 0x04 } else { 0x00 };
+    unsafe {
+        for _ in 0..64 {
+            if inb(0x64) & 2 == 0 {
+                break;
+            }
+        }
+        outb(0x60, 0xED); // "set LEDs"
+        for _ in 0..64 {
+            if inb(0x64) & 2 == 0 {
+                break;
+            }
+        }
+        outb(0x60, leds);
+    }
+}
 
 /// True once the keyboard has delivered at least one interrupt.
 pub static ALIVE: AtomicBool = AtomicBool::new(false);
@@ -74,7 +153,7 @@ pub static ALIVE: AtomicBool = AtomicBool::new(false);
 /// space: mapping it to 0x00 makes the key invisible, the shell can no longer
 /// separate a command from its arguments, and every command that takes an
 /// argument appears to do nothing at all.
-pub fn translate(sc: u8, shift: bool) -> Option<u8> {
+pub fn translate(sc: u8, shift: bool, caps: bool) -> Option<u8> {
     // 56 entries: scancode 0x02..0x39 mapped to index 0..55. Index 55 is the
     // space bar, and it has to be a real space character -- see the note above.
     // 56 entries: scancode 0x02..0x39 mapped to index 0..55.
@@ -105,28 +184,45 @@ pub fn translate(sc: u8, shift: bool) -> Option<u8> {
     if lower == 0x00 {
         return None;
     }
-    Some(if shift { UPPER[idx] } else { lower })
+    // Caps Lock only affects letters. Shift inverts it for letters, so
+    // Shift+A with Caps Lock on produces a lowercase 'a', as on a real
+    // keyboard. Digits and punctuation keep their normal shifted symbols.
+    let is_letter = (0x10..=0x19).contains(&sc)
+        || (0x1E..=0x26).contains(&sc)
+        || (0x2C..=0x35).contains(&sc);
+    let upper = shift ^ (caps && is_letter);
+    Some(if upper { UPPER[idx] } else { lower })
 }
 
 // Queue encoding: printable characters are stored as themselves; the values
 // from 0x80 up are the special keys. Keeping the ring buffer in bytes keeps
 // it small and copy-free across the interrupt boundary.
-const K_ENTER: u8 = 0x80;
-const K_BACKSPACE: u8 = 0x81;
-const K_TAB: u8 = 0x82;
-const K_ESC: u8 = 0x83;
-const K_UP: u8 = 0x84;
-const K_DOWN: u8 = 0x85;
-const K_PAGEUP: u8 = 0x86;
-const K_PAGEDOWN: u8 = 0x87;
-const K_F1: u8 = 0x88;
-const K_F2: u8 = 0x89;
-const K_F3: u8 = 0x8A;
-const K_F5: u8 = 0x8B;
-const K_F10: u8 = 0x8C;
-const K_CTRL_L: u8 = 0x8D;
+// The numeric values live in `hotkey::code`, the one place both the driver
+// and the shortcut table read. These aliases keep the driver code readable.
+const K_ENTER: u8 = kc::ENTER;
+const K_BACKSPACE: u8 = kc::BACKSPACE;
+const K_TAB: u8 = kc::TAB;
+const K_ESC: u8 = kc::ESC;
+const K_UP: u8 = kc::UP;
+const K_DOWN: u8 = kc::DOWN;
+const K_PAGEUP: u8 = kc::PAGEUP;
+const K_PAGEDOWN: u8 = kc::PAGEDOWN;
+const K_F1: u8 = kc::F1;
+const K_F2: u8 = kc::F2;
+const K_F3: u8 = kc::F3;
+const K_F5: u8 = kc::F5;
+const K_F10: u8 = kc::F10;
+const K_CTRL_L: u8 = kc::CTRL_L;
+const K_CTRL_S: u8 = kc::CTRL_S;
+const K_LEFT: u8 = kc::LEFT;
+const K_RIGHT: u8 = kc::RIGHT;
+const K_HOME: u8 = kc::HOME;
+const K_END: u8 = kc::END;
 
 fn decode(b: u8) -> Key {
+    if b >= kc::HOTKEY_BASE {
+        return Key::Hotkey((b - kc::HOTKEY_BASE) as usize);
+    }
     match b {
         K_ENTER => Key::Enter,
         K_BACKSPACE => Key::Backspace,
@@ -142,6 +238,11 @@ fn decode(b: u8) -> Key {
         K_F5 => Key::F5,
         K_F10 => Key::F10,
         K_CTRL_L => Key::CtrlL,
+        K_CTRL_S => Key::CtrlS,
+        K_LEFT => Key::Left,
+        K_RIGHT => Key::Right,
+        K_HOME => Key::Home,
+        K_END => Key::End,
         c => Key::Char(c),
     }
 }
@@ -160,6 +261,10 @@ fn special(sc: u8, extended: bool) -> Option<u8> {
         (0x44, false) => Some(K_F10),
         (0x48, true) => Some(K_UP),
         (0x50, true) => Some(K_DOWN),
+        (0x4B, true) => Some(K_LEFT),
+        (0x4D, true) => Some(K_RIGHT),
+        (0x47, true) => Some(K_HOME),
+        (0x4F, true) => Some(K_END),
         (0x49, true) => Some(K_PAGEUP),
         (0x51, true) => Some(K_PAGEDOWN),
         _ => None,
@@ -198,12 +303,21 @@ pub fn irq1_handler() {
     let extended = EXTENDED.swap(false, Ordering::Relaxed);
 
     // Release codes have bit 7 set. Modifier state is the only thing a release
-    // changes: there is no "key up" event for the shell to act on.
+    // changes: there is no "key up" event for the shell to act on. The E0
+    // prefix marks right Ctrl and right Alt, which must clear the same flags.
     if sc & 0x80 != 0 {
-        if !extended {
-            match sc & 0x7F {
+        let raw = sc & 0x7F;
+        if extended {
+            match raw {
+                0x1D => CTRL.store(false, Ordering::Relaxed),
+                0x38 => ALT.store(false, Ordering::Relaxed),
+                _ => {}
+            }
+        } else {
+            match raw {
                 0x2A | 0x36 => SHIFT.store(false, Ordering::Relaxed),
                 0x1D => CTRL.store(false, Ordering::Relaxed),
+                0x38 => ALT.store(false, Ordering::Relaxed),
                 _ => {}
             }
         }
@@ -211,9 +325,24 @@ pub fn irq1_handler() {
     }
 
     if extended {
-        if let Some(k) = special(sc, true) {
-            unsafe { QUEUE.push(k) };
+        match sc {
+            0x1D => { CTRL.store(true, Ordering::Relaxed); return; }
+            0x38 => { ALT.store(true, Ordering::Relaxed); return; }
+            _ => {}
         }
+        let code = special(sc, true).unwrap_or(0);
+        if code != 0 {
+            if let Some((idx, _)) = hotkey::combo(modifiers(), code) {
+                let q = kc::HOTKEY_BASE + idx as u8;
+                unsafe { QUEUE.push(q) };
+                crate::kbdlog::record(sc, true, q);
+                return;
+            }
+        }
+        if code != 0 {
+            unsafe { QUEUE.push(code) };
+        }
+        crate::kbdlog::record(sc, true, code);
         return;
     }
 
@@ -226,23 +355,41 @@ pub fn irq1_handler() {
             CTRL.store(true, Ordering::Relaxed);
             return;
         }
+        0x38 => {
+            ALT.store(true, Ordering::Relaxed);
+            return;
+        }
+        0x3A => {
+            // Caps Lock is a latching key: toggle on the make code only.
+            CAPS.store(!caps_on(), Ordering::Relaxed);
+            update_leds();
+            crate::kbdlog::record(sc, false, 0);
+            return;
+        }
         _ => {}
     }
 
-    if let Some(k) = special(sc, false) {
-        unsafe { QUEUE.push(k) };
-        return;
-    }
-
-    if let Some(ch) = translate(sc, SHIFT.load(Ordering::Relaxed)) {
-        // Ctrl+L clears the screen; every other Ctrl combination is ignored.
-        if CTRL.load(Ordering::Relaxed) {
-            if ch == b'l' || ch == b'L' {
-                unsafe { QUEUE.push(K_CTRL_L) };
-            }
+    // The bare key code is what the shortcut table is keyed by. Check it
+    // before the ordinary paths so a combination never leaks into the line
+    // editor as an extra character.
+    let code = special(sc, false)
+        .or_else(|| translate(sc, SHIFT.load(Ordering::Relaxed), caps_on()));
+    if let Some(code) = code {
+        let mods = modifiers();
+        if let Some((idx, _)) = hotkey::combo(mods, code) {
+            let q = kc::HOTKEY_BASE + idx as u8;
+            unsafe { QUEUE.push(q) };
+            crate::kbdlog::record(sc, false, q);
             return;
         }
-        unsafe { QUEUE.push(ch) };
+        // Ctrl+S is editor-scoped: nano needs the key itself to save.
+        if mods & hotkey::MOD_CTRL != 0 && (code == b's' || code == b'S') {
+            unsafe { QUEUE.push(K_CTRL_S) };
+            crate::kbdlog::record(sc, false, K_CTRL_S);
+            return;
+        }
+        unsafe { QUEUE.push(code) };
+        crate::kbdlog::record(sc, false, code);
     }
 }
 
@@ -275,6 +422,7 @@ pub fn drain() {
     }
     SHIFT.store(false, Ordering::Relaxed);
     CTRL.store(false, Ordering::Relaxed);
+    ALT.store(false, Ordering::Relaxed);
     EXTENDED.store(false, Ordering::Relaxed);
 }
 

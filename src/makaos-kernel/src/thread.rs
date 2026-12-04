@@ -242,6 +242,9 @@ pub fn spawn(name: &str, tty: u8, body: fn()) -> Option<usize> {
             };
             NEXT_ID += 1;
         }
+        // Remember which terminal this task belongs to: the Ctrl+Alt+Tab
+        // shortcut ends the task bound to the terminal you are looking at.
+        crate::tty::set_owner(tty, i as u8);
         return Some(i);
     }
     None
@@ -351,6 +354,40 @@ pub fn wake(event: u64) {
             }
         }
     }
+}
+
+/// End a thread other than the running one.
+///
+/// The shell is id 0 and is never a valid target: a shortcut pressed at the
+/// prompt must not tear down the only interactive thread. Returning false also
+/// covers an out-of-range id, an empty slot and self-termination.
+pub fn kill(id: usize) -> bool {
+    if id == 0 || id >= MAX_THREADS || id == current_id() {
+        return false;
+    }
+    let tty = unsafe {
+        let t = &mut THREADS[id];
+        if t.state == ThreadState::Dead {
+            return false;
+        }
+        let tty = t.tty;
+        t.state = ThreadState::Dead;
+        t.event = 0;
+        BODIES[id] = None;
+        tty
+    };
+    // Several demo tasks may share a terminal. Keep the binding pointing at
+    // a surviving task, or clear it when this was the last one.
+    let mut replacement = 0xFF;
+    let threads = unsafe { &*core::ptr::addr_of!(THREADS) };
+    for (i, t) in threads.iter().enumerate() {
+        if t.state != ThreadState::Dead && t.tty == tty {
+            replacement = i as u8;
+            break;
+        }
+    }
+    crate::tty::set_owner(tty, replacement);
+    true
 }
 
 /// End the running thread and hand off to another.

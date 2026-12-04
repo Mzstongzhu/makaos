@@ -4,8 +4,11 @@
 //! cannot drift apart, and the license claim the OS makes about itself always
 //! matches the LICENSE file in the repository.
 
-/// One-line copyright notice.
-pub const COPYRIGHT: &str = "Copyright (C) 2026 MAKAOS contributors";
+/// One-line copyright notice. Kept identical to the first line of LICENSE.
+pub const COPYRIGHT: &str = "Copyright (C) 2026 MAKAOS contributors and HunYuan4 Flash";
+
+/// Short contributor line shown by `about`.
+pub const CONTRIBUTOR: &str = "With contributions from HunYuan4 Flash (Hy4 Flash).";
 
 /// The license the kernel itself is under.
 pub const LICENSE: &str = "0BSD (use, copy, modify and distribute freely, without attribution)";
@@ -40,9 +43,14 @@ pub const CREDITS: &[&str] = &[
 
 /// Note about how the code was written.
 pub const PROVENANCE: &[&str] = &[
-    "The source code was written by DeepSeek V4.1 Flash, an AI model, under",
-    "the maintainer's direction. The maintainer set the goals, ran the builds",
-    "and tested on real firmware.",
+    "The original source code was written by DeepSeek V4.1 Flash, an AI",
+    "model, under the maintainer's direction. The maintainer set the goals,",
+    "ran the builds and tested on real firmware.",
+    "",
+    "Later work was done with HunYuan4 Flash (Hy4 Flash), also an AI model:",
+    "the display driver, fatal-error blue screen, TTY shortcut table, and",
+    "the project clean-up. The maintainer directed and verified that work",
+    "in the same way.",
 ];
 
 /// Version string, kept here so every caller agrees.

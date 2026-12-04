@@ -78,8 +78,16 @@ pub fn complete(prefix: &str) -> Completion {
     }
 }
 
+/// Write a command result to both the serial log and the screen.
+///
+/// This used to be serial-only, which made `write 114514.txt hello` report
+/// success and `ls` show nothing at all on a real machine: the file was there,
+/// but every filesystem command printed its answer into a port nobody was
+/// watching. Output that is meant for the user has to reach the shell grid.
+/// Callers must not hold the `SHELL` lock.
 pub fn klog(msg: &str) {
     crate::serial::log(msg);
+    crate::shell::SHELL.lock().print_colored(Color::LightGray, msg);
 }
 
 /// The greeting shown right after boot.
@@ -100,6 +108,7 @@ pub fn boot_banner(sh: &mut crate::shell::Shell) {
     sh.print("A handy thing to try first:");
     sh.hint("   post      run a quick hardware self test");
     sh.hint("   sysinfo   show what this machine is made of");
+    sh.hint("   video     screen resolution and text size");
     sh.blank();
 
     // The copyright line belongs in normal output, not behind a command: a
@@ -110,7 +119,9 @@ pub fn boot_banner(sh: &mut crate::shell::Shell) {
     sh.hint(l.as_str());
     sh.hint("Type  license  for the full text,  credits  for third-party work.");
 
-    klog("shell ready");
+    // `boot_banner` is called while the caller holds SHELL, so this one line
+    // must stay serial-only: `klog` would deadlock trying to lock it again.
+    crate::serial::log("shell ready");
 }
 
 /// Split a line into the first word and the remainder.
@@ -133,16 +144,20 @@ pub fn execute(line: &str) {
         return;
     };
 
+    // A command trace is for the serial log only; the screen already shows
+    // the exact line the user typed in `run_command`.
     let line = alloc_log("cmd ", cmd);
-    klog(line.as_str());
+    crate::serial::log(line.as_str());
 
     match cmd {
         "help" => help(rest),
+        "keys" => crate::hotkey::cmd(),
         "clear" => SHELL.lock().clear(),
         "about" => about(),
         "license" => license(),
         "credits" => credits(),
         "sysinfo" => sysinfo(),
+        "video" => crate::video::cmd(rest),
         "post" => diag::post(),
         "lspci" => diag::lspci(),
         "mem" => diag::mem(),
@@ -176,6 +191,7 @@ pub fn execute(line: &str) {
         "format" => fs_cmd::format(),
         "ls" => fs_cmd::ls(rest),
         "cat" => fs_cmd::cat(rest),
+        "nano" => crate::nano::run(rest),
         "write" => fs_cmd::write(rest),
         "rm" => fs_cmd::rm(rest),
         "mkdir" => fs_cmd::mkdir(rest),
@@ -184,7 +200,9 @@ pub fn execute(line: &str) {
         "df" => fs_cmd::df(),
         "tree" => fs_cmd::tree(),
         "resetfs" => fs_cmd::resetfs(),
+        "kbdlog" => crate::kbdlog::kbdlog(rest),
         "threads" => thread_cmd::threads(),
+        "kill" => thread_cmd::kill(rest),
         "tty" => thread_cmd::tty(rest),
         "spawn" => thread_cmd::spawn(rest),
         "xls" => x_cmd::ls(rest),
@@ -339,6 +357,7 @@ fn about() {
     sh.hint("  running small ELF programs (run, xrun)");
     sh.blank();
     sh.print(crate::credits::PLATFORM);
+    sh.print(crate::credits::CONTRIBUTOR);
     sh.blank();
     sh.print(crate::credits::COPYRIGHT);
     let mut l = String::from_str("License: ");
@@ -415,10 +434,12 @@ fn help(filter: &str) {
         sh.print(s.as_str());
     }
     sh.blank();
-    sh.hint("Keys: F1 help  F2 about  F3 clear  F5 sysinfo  F10 reboot");
-    sh.hint("      Tab completes  Up/Down history  Esc clears  PgUp/PgDn scroll");
+    for hint in crate::hotkey::HELP_HINTS {
+        sh.hint(hint);
+    }
     sh.blank();
     sh.print("Shortcuts also work: sys = sysinfo, cls = clear, pci = lspci, ...");
+    sh.hint("Type 'keys' for the full shortcut table.");
     sh.hint("New here? Start with  post  to test this machine, then  about .");
 }
 

@@ -95,6 +95,23 @@ pub struct Framebuffer {
     pub upright_rotation: u64,
 }
 
+/// `struct limine_video_mode`, the mode descriptor the framebuffer's `modes`
+/// array points to. Note the unusual field order: pitch comes first.
+#[repr(C)]
+pub struct VideoMode {
+    pub pitch: u64,
+    pub width: u64,
+    pub height: u64,
+    pub bpp: u16,
+    pub memory_model: u8,
+    pub red_mask_size: u8,
+    pub red_mask_shift: u8,
+    pub green_mask_size: u8,
+    pub green_mask_shift: u8,
+    pub blue_mask_size: u8,
+    pub blue_mask_shift: u8,
+}
+
 #[repr(C)]
 pub struct FramebufferResponse {
     pub revision: u64,

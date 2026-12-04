@@ -39,6 +39,9 @@ pub fn probe() {
                 d.bpp = fb.bpp as u32;
                 d.pitch = fb.pitch as u32;
                 d.address = fb.address;
+                // Read the rest of what Limine reported: EDID, pixel format
+                // and available modes. This also chooses the text scale.
+                crate::video::probe(&fb, resp.revision);
                 let mut b = crate::text::String::from_str("display: framebuffer ");
                 b.push_u32(d.width);
                 b.push(b'x');

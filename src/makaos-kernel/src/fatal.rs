@@ -1,4 +1,4 @@
-//! Early-boot and fatal-error plumbing.
+//! Fatal-error reporting and the blue screen.
 //!
 //! Two lessons learned the hard way on real hypervisors:
 //!
@@ -13,28 +13,59 @@
 //!    the host pauses the VM and prints that error. Our idle loop keeps
 //!    interrupts enabled so a hung machine still responds to the timer and
 //!    can report what went wrong.
+//!
+//! The report goes to COM1 first and to the actual display second. An earlier
+//! version wrote only to the VGA text buffer at 0xB8000, which is invisible
+//! on a UEFI/GOP boot and may even be unmapped: a fault while reporting a
+//! fault turned into a triple fault, and the machine simply looked frozen.
+//! `fb::fatal_screen` now draws a full blue screen on whichever backend the
+//! firmware really gave us, without taking a lock.
 
 use crate::port::{hlt, outb};
+use crate::text::String;
 
-/// Colour attribute for the red error banner (light red on black).
-const ERR_ATTR: u8 = 0x4C;
-/// Colour attribute for the yellow hint lines.
-const HINT_ATTR: u8 = 0x0E;
+/// The CPU state an exception handler managed to capture.
+///
+/// Simple fault stubs do not all push the same frame, so a field can be zero
+/// when it was not available. The vector and RIP are the important ones.
+pub struct FaultInfo {
+    pub vector: u64,
+    pub code: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub flags: u64,
+    pub rsp: u64,
+    /// Faulting address for #PF, 0 otherwise.
+    pub extra: u64,
+}
 
-const VGA_BASE: usize = 0xB8000;
+impl FaultInfo {
+    pub const fn none() -> FaultInfo {
+        FaultInfo { vector: 0, code: 0, rip: 0, cs: 0, flags: 0, rsp: 0, extra: 0 }
+    }
+}
 
-/// Write a string straight into the VGA text buffer. Used by the fatal-error
-/// path, which must not take any lock or allocate.
-unsafe fn vga_text_row(row: usize, text: &str, attr: u8) {
-    let base = VGA_BASE as *mut u16;
-    let mut col = 0usize;
-    for b in text.bytes() {
-        if col >= 80 {
+/// Number of rows available on the 80x25 error screen.
+const ROWS: usize = 25;
+const COLS: usize = 80;
+
+/// Append one line to a fixed screen buffer. Truncate rather than wrap: a
+/// wrapped error line is very hard to read on a blue screen.
+fn push_line(storage: &mut [[u8; COLS]; ROWS], lens: &mut [usize; ROWS], rows: &mut usize, s: &str) {
+    if *rows >= ROWS {
+        return;
+    }
+    let r = *rows;
+    let mut n = 0;
+    for b in s.bytes() {
+        if n >= COLS {
             break;
         }
-        core::ptr::write_volatile(base.add(row * 80 + col), ((attr as u16) << 8) | b as u16);
-        col += 1;
+        storage[r][n] = b;
+        n += 1;
     }
+    lens[r] = n;
+    *rows += 1;
 }
 
 /// Dead loop that keeps interrupts enabled.
@@ -51,28 +82,78 @@ pub fn idle_forever() -> ! {
 /// Report a fatal condition on screen and on the serial port, then idle.
 ///
 /// This is the last-resort path used by the panic handler and the CPU
-/// exception handlers. It writes the text buffer directly because the shell
-/// state may be inconsistent.
+/// exception handlers. It writes the display directly because the shell
+/// state and its locks may be inconsistent.
 pub fn fatal(title: &str, detail: &str) -> ! {
-    // Serial first: if the screen is a framebuffer we cannot draw yet, the
-    // serial log is the only channel that works.
-    crate::serial::log("FATAL");
+    fatal_with(title, detail, &FaultInfo::none())
+}
+
+/// Report a fatal condition with the captured CPU state and recent log lines.
+pub fn fatal_with(title: &str, detail: &str, info: &FaultInfo) -> ! {
+    // Snapshot the log *before* adding our own lines: the useful evidence is
+    // what happened immediately before the fault.
+    let mut history = [[0u8; crate::serial::HISTORY_WIDTH]; crate::serial::HISTORY];
+    let mut history_len = [0usize; crate::serial::HISTORY];
+    let history_rows = crate::serial::recent(&mut history, &mut history_len);
+
+    let mut storage = [[0u8; COLS]; ROWS];
+    let mut lens = [0usize; ROWS];
+    let mut rows = 0usize;
+
+    push_line(&mut storage, &mut lens, &mut rows, "MAKAOS - KERNEL FAULT");
+    push_line(&mut storage, &mut lens, &mut rows, title);
+    push_line(&mut storage, &mut lens, &mut rows, detail);
+
+    if info.vector != 0 {
+        let mut s = String::from_str("Vector: 0x");
+        s.push_hex(info.vector, 2);
+        s.push_str(" (");
+        s.push_u64(info.vector);
+        s.push_str(")   Code: 0x");
+        s.push_hex(info.code, 16);
+        push_line(&mut storage, &mut lens, &mut rows, s.as_str());
+
+        let mut s = String::from_str("RIP: 0x");
+        s.push_hex(info.rip, 16);
+        s.push_str("   CS: 0x");
+        s.push_hex(info.cs, 4);
+        push_line(&mut storage, &mut lens, &mut rows, s.as_str());
+
+        let mut s = String::from_str("RFLAGS: 0x");
+        s.push_hex(info.flags, 16);
+        s.push_str("   RSP: 0x");
+        s.push_hex(info.rsp, 16);
+        push_line(&mut storage, &mut lens, &mut rows, s.as_str());
+
+        if info.vector == 14 {
+            let mut s = String::from_str("CR2 (faulting address): 0x");
+            s.push_hex(info.extra, 16);
+            push_line(&mut storage, &mut lens, &mut rows, s.as_str());
+        }
+    }
+
+    push_line(&mut storage, &mut lens, &mut rows, "--- last serial log lines ---");
+    for i in 0..history_rows {
+        let line = core::str::from_utf8(&history[i][..history_len[i]]).unwrap_or("");
+        push_line(&mut storage, &mut lens, &mut rows, line);
+    }
+    push_line(&mut storage, &mut lens, &mut rows, "Machine halted. Reset or power off.");
+
+    let mut parts: [&str; ROWS] = [""; ROWS];
+    for i in 0..rows {
+        parts[i] = core::str::from_utf8(&storage[i][..lens[i]]).unwrap_or("");
+    }
+    crate::fb::fatal_screen(&parts[..rows]);
+
+    // The screen may be unreadable in a headless test, so repeat the whole
+    // report on COM1 as well.
+    crate::serial::log("=== FATAL ERROR REPORT ===");
     crate::serial::log(title);
     crate::serial::log(detail);
-
-    unsafe {
-        for row in 21..25 {
-            let base = VGA_BASE as *mut u16;
-            for col in 0..80 {
-                core::ptr::write_volatile(base.add(row * 80 + col), 0x0C20);
-            }
-        }
-        vga_text_row(21, " ", ERR_ATTR);
-        vga_text_row(21, title, ERR_ATTR);
-        vga_text_row(22, detail, ERR_ATTR);
-        vga_text_row(23, "Machine halted. You can power it off.", HINT_ATTR);
-        vga_text_row(24, "If this happens right at boot, check the serial log (COM1).", HINT_ATTR);
+    for i in 0..rows {
+        crate::serial::log(parts[i]);
     }
+    crate::serial::log("=== END OF REPORT ===");
 
     idle_forever()
 }

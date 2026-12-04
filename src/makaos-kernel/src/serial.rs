@@ -11,6 +11,49 @@ use crate::port::{inb, outb};
 
 const COM1: u16 = 0x3F8;
 
+/// How many recent log lines the blue screen can show.
+pub const HISTORY: usize = 12;
+/// Width of one stored line. Longer lines are truncated, not wrapped.
+pub const HISTORY_WIDTH: usize = 76;
+
+static mut HISTORY_BUF: [[u8; HISTORY_WIDTH]; HISTORY] = [[0; HISTORY_WIDTH]; HISTORY];
+static mut HISTORY_LEN: [usize; HISTORY] = [0; HISTORY];
+static mut HISTORY_COUNT: usize = 0;
+static mut HISTORY_POS: usize = 0;
+
+/// Remember a log line for the fatal-error screen. Lock-free: the serial
+/// writer is single-core and may be called from an interrupt handler.
+unsafe fn remember(s: &str) {
+    let i = HISTORY_POS;
+    let mut n = 0;
+    for b in s.bytes() {
+        if n >= HISTORY_WIDTH {
+            break;
+        }
+        HISTORY_BUF[i][n] = b;
+        n += 1;
+    }
+    HISTORY_LEN[i] = n;
+    HISTORY_POS = (i + 1) % HISTORY;
+    if HISTORY_COUNT < HISTORY {
+        HISTORY_COUNT += 1;
+    }
+}
+
+/// Copy the most recent lines, oldest first, into caller-owned storage.
+pub fn recent(out: &mut [[u8; HISTORY_WIDTH]; HISTORY], lens: &mut [usize; HISTORY]) -> usize {
+    unsafe {
+        let n = HISTORY_COUNT;
+        let start = if n < HISTORY { 0 } else { HISTORY_POS };
+        for k in 0..n {
+            let i = (start + k) % HISTORY;
+            out[k] = HISTORY_BUF[i];
+            lens[k] = HISTORY_LEN[i];
+        }
+        n
+    }
+}
+
 pub fn init() {
     unsafe {
         outb(COM1 + 1, 0x00); // disable UART interrupts
@@ -48,4 +91,5 @@ pub fn log(s: &str) {
     write_str_raw("[makaos] ");
     write_str_raw(s);
     write_str_raw("\r\n");
+    unsafe { remember(s) };
 }

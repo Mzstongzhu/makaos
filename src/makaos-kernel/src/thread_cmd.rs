@@ -72,6 +72,67 @@ pub fn tty(arg: &str) {
     }
 }
 
+/// `kill [id]` - end a background task by thread id.
+///
+/// With no argument it acts on the task bound to the active terminal, which is
+/// exactly what Ctrl+Alt+Tab does. The shell itself is never a target.
+pub fn kill(arg: &str) {
+    let arg = arg.trim();
+    if arg.is_empty() {
+        end_active_task();
+        return;
+    }
+    let Some(id) = parse_u32(arg) else {
+        klog("usage: kill [thread id]   (run 'threads' to see ids)");
+        return;
+    };
+    let id = id as usize;
+    if id == 0 {
+        klog("cannot stop the shell (thread 0)");
+        return;
+    }
+    if id >= thread::MAX_THREADS {
+        klog("no such thread - run 'threads' to see ids");
+        return;
+    }
+    if thread::kill(id) {
+        let mut s = String::from_str("stopped thread ");
+        s.push_u32(id as u32);
+        klog(s.as_str());
+    } else {
+        klog("that thread is not running - run 'threads' to see ids");
+    }
+}
+
+/// Ctrl+Alt+Tab: end the task bound to the terminal currently on screen.
+///
+/// MAKAOS has cooperative threads, not preemptive processes. `run` and `xrun`
+/// execute a program inside the shell thread, so there is no independent
+/// process to kill there; the shortcut targets a spawned background task.
+pub fn end_active_task() {
+    let n = tty::active();
+    let owner = tty::owner(n);
+    if owner == 0xFF {
+        klog("no background task on this terminal");
+        klog("hint: programs started with 'run' finish on their own; use 'threads' to list tasks");
+        return;
+    }
+    if owner == 0 || owner as usize == thread::current_id() {
+        klog("the shell runs here - it cannot be stopped");
+        return;
+    }
+    if thread::kill(owner as usize) {
+        let mut s = String::from_str("stopped task on ");
+        s.push_str(tty::label(n));
+        s.push_str(" (thread ");
+        s.push_u32(owner as u32);
+        s.push(b')');
+        klog(s.as_str());
+    } else {
+        klog("that task already stopped - run 'threads' to see what is left");
+    }
+}
+
 /// Body of the demo background thread.
 ///
 /// It prints its heartbeat on its own terminal, so switching to that terminal

@@ -35,11 +35,14 @@ mod fb;
 mod fat32;
 mod font;
 mod fs_cmd;
+mod hotkey;
 mod hw;
 mod interrupts;
+mod kbdlog;
 mod keyboard;
 mod limine;
 mod mkfs;
+mod nano;
 mod panic;
 mod port;
 mod prog;
@@ -56,6 +59,7 @@ mod thread;
 mod thread_cmd;
 mod tty;
 mod vga;
+mod video;
 mod x_cmd;
 
 /// Entry point called from `arch.rs`, in long mode with a stack.

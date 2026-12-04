@@ -315,94 +315,139 @@ def build_tree(vol, root, root_dir):
 #
 # The layout written here must match mkfs.rs exactly:
 #   sector 16384        superblock
-#   sector 16385        inode table, 64 entries of 64 bytes
+#   sector 16385        block bitmap (plus inode bitmap in the last sector)
+#   ...                 inode table (1024 entries of 96 bytes)
 #   ...                 data blocks of 1024 bytes
 #
 VOLUME_START_LBA = 16384
-INODE_COUNT = 64
-INODE_SIZE = 64
+INODE_COUNT = 1024
+INODE_SIZE = 96
 BLOCK_SIZE = 1024
+MAX_BLOCKS = 262_144
 KIND_FILE = 1
 KIND_DIR = 2
 NO_PARENT = 0xFFFFFFFF
 ROOT_INODE = 0
 
 
-def _fnv(data):
+def _super_checksum(data_start, data_blocks, inode_count, root):
+    """FNV-1a over the same words mkfs.rs hashes."""
     h = 0x811C9DC5
-    for b in data:
-        h ^= b
-        h = (h * 0x01000193) & 0xFFFFFFFF
+    for word in (BLOCK_SIZE, 2, data_start, data_blocks, inode_count, root):
+        for b in word.to_bytes(4, 'little'):
+            h ^= b
+            h = (h * 0x01000193) & 0xFFFFFFFF
     return h
 
 
 def _inode_bytes(name, kind, parent, first, blocks, size):
-    raw = bytearray(64)
-    nb = name.encode('ascii')[:15]
-    raw[0:len(nb)] = nb
-    raw[16:20] = kind.to_bytes(4, 'little')
-    raw[20:24] = parent.to_bytes(4, 'little')
-    raw[24:28] = first.to_bytes(4, 'little')
-    raw[28:32] = blocks.to_bytes(4, 'little')
-    raw[32:36] = size.to_bytes(4, 'little')
-    raw[36:40] = _fnv(raw[0:40]).to_bytes(4, 'little')
+    """Encode a 96-byte MKFSv2 inode matching mkfs.rs::write_inode."""
+    raw = bytearray(INODE_SIZE)
+    nb = name.encode('ascii')[:68]
+    raw[0:4] = kind.to_bytes(4, 'little')
+    raw[4:8] = parent.to_bytes(4, 'little')
+    raw[8:12] = first.to_bytes(4, 'little')
+    raw[12:16] = blocks.to_bytes(4, 'little')
+    raw[16:20] = size.to_bytes(4, 'little')
+    raw[20:24] = (0).to_bytes(4, 'little')    # unused
+    raw[24:28] = len(nb).to_bytes(4, 'little') # name length
+    raw[28:28 + len(nb)] = nb
     return bytes(raw)
 
 
 def seed_volume(disk, specs):
-    """Write NAME=PATH files into the MKFS volume inside the image."""
+    """Write NAME=PATH files into the MKFS volume inside the image.
+
+    This must match mkfs.rs::format() geometry exactly, including the bitmap
+    sector count used by load_bitmaps().
+    """
     files = []
     for spec in specs:
         if '=' not in spec:
             raise SystemExit('--seed needs NAME=PATH, got %r' % spec)
         name, path = spec.split('=', 1)
-        if len(name) > 15:
-            raise SystemExit('seed name %r exceeds 15 characters' % name)
+        if len(name) > 68:
+            raise SystemExit('seed name %r exceeds 68 characters' % name)
         if not name.isascii():
             raise SystemExit('seed name %r must be ASCII' % name)
-        files.append((name, open(path, 'rb').read()))
+        with open(path, 'rb') as fh:
+            files.append((name, fh.read()))
 
-    inode_bytes_len = INODE_COUNT * INODE_SIZE
-    inode_sectors = (inode_bytes_len + 511) // 512
-    inode_lba = VOLUME_START_LBA + 1
-    data_start_lba = inode_lba + inode_sectors
     capacity = len(disk) // 512
-    if capacity <= data_start_lba:
-        raise SystemExit('image too small for an MKFS volume')
-    data_blocks = (capacity - data_start_lba) // (BLOCK_SIZE // 512)
+    inode_sectors = (INODE_COUNT * INODE_SIZE + 511) // 512
 
+    def geometry(data_start):
+        data_blocks = min((capacity - data_start) // (BLOCK_SIZE // 512), MAX_BLOCKS)
+        bitmap_bytes = (data_blocks + 7) // 8
+        # Same formula as mkfs.rs::flush_bitmaps: round byte count up to u32
+        # words, then up to 512-byte sectors.
+        block_bitmap_sectors = (((bitmap_bytes + 3) // 4 + 511) // 512)
+        bitmap_sectors = block_bitmap_sectors + 1  # +1 for the inode bitmap
+        inode_lba = VOLUME_START_LBA + 1 + bitmap_sectors
+        data_start2 = inode_lba + inode_sectors
+        data_blocks2 = min((capacity - data_start2) // (BLOCK_SIZE // 512), MAX_BLOCKS)
+        return data_start2, data_blocks2, block_bitmap_sectors, bitmap_sectors, inode_lba
+
+    # Iterate once: the bitmap size changes data_start only slightly.
+    data_start, data_blocks, block_bitmap_sectors, _, inode_lba = geometry(
+        VOLUME_START_LBA + 2 + inode_sectors)
+    if data_blocks == 0:
+        raise SystemExit('image too small for an MKFS volume')
+
+    # Superblock
     sb = bytearray(512)
-    sb[0:8] = b'MKFSv1\x00\x00'
-    sb[8:12] = (1).to_bytes(4, 'little')
+    sb[0:8] = b'MKFSv2\x00\x00'
+    sb[8:12] = (2).to_bytes(4, 'little')
     sb[12:16] = BLOCK_SIZE.to_bytes(4, 'little')
-    sb[16:20] = data_start_lba.to_bytes(4, 'little')
+    sb[16:20] = data_start.to_bytes(4, 'little')
     sb[20:24] = data_blocks.to_bytes(4, 'little')
     sb[24:28] = INODE_COUNT.to_bytes(4, 'little')
     sb[28:32] = ROOT_INODE.to_bytes(4, 'little')
+    sb[32:36] = _super_checksum(data_start, data_blocks, INODE_COUNT, ROOT_INODE).to_bytes(4, 'little')
     sb[36:40] = VOLUME_START_LBA.to_bytes(4, 'little')
-    ck = 0x811C9DC5
-    for word in (BLOCK_SIZE, 1, data_start_lba, data_blocks, INODE_COUNT, ROOT_INODE):
-        for b in word.to_bytes(4, 'little'):
-            ck ^= b
-            ck = (ck * 0x01000193) & 0xFFFFFFFF
-    sb[32:36] = ck.to_bytes(4, 'little')
+    sb[40:44] = (VOLUME_START_LBA + 1).to_bytes(4, 'little')  # bitmap_lba
+    sb[44:48] = inode_lba.to_bytes(4, 'little')
     off = VOLUME_START_LBA * 512
     disk[off:off + 512] = sb
 
-    table = bytearray(inode_bytes_len)
-    table[0:64] = _inode_bytes('/', KIND_DIR, NO_PARENT, 0, 0, 0)
+    # Allocation bitmaps.
+    bitmap_bytes = (data_blocks + 7) // 8
+    block_bits = bytearray(block_bitmap_sectors * 512)
+    inode_bits = bytearray(512)
+    # Mark blocks used by seeded files.
+    block_cursor = 0
+    for _, data in files:
+        nblocks = max(1, (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE)
+        for b in range(block_cursor, block_cursor + nblocks):
+            if b // 8 < len(block_bits):
+                block_bits[b // 8] |= 1 << (b % 8)
+        block_cursor += nblocks
+
+    # Mark inodes used: root + one per file.
+    inode_bits[0] |= 1 << 0
+    for i in range(1, len(files) + 1):
+        inode_bits[i // 8] |= 1 << (i % 8)
+
+    bitmap_off = (VOLUME_START_LBA + 1) * 512
+    disk[bitmap_off:bitmap_off + len(block_bits)] = block_bits
+    # Inode bitmap follows the block bitmap run, in the next sector.
+    disk[bitmap_off + block_bitmap_sectors * 512:bitmap_off + block_bitmap_sectors * 512 + 512] = inode_bits
+
+    # Inode table.
+    table = bytearray(INODE_COUNT * INODE_SIZE)
+    table[0:INODE_SIZE] = _inode_bytes('/', KIND_DIR, NO_PARENT, 0, 0, 0)
 
     block_cursor = 0
     for i, (name, data) in enumerate(files, start=1):
         nblocks = max(1, (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE)
-        table[i * 64:(i + 1) * 64] = _inode_bytes(
+        table[i * INODE_SIZE:(i + 1) * INODE_SIZE] = _inode_bytes(
             name, KIND_FILE, ROOT_INODE, block_cursor, nblocks, len(data))
-        base = (data_start_lba + block_cursor * (BLOCK_SIZE // 512)) * 512
+        base = (data_start + block_cursor * (BLOCK_SIZE // 512)) * 512
         disk[base:base + len(data)] = data
         block_cursor += nblocks
 
-    ioff = inode_lba * 512
-    disk[ioff:ioff + inode_bytes_len] = table
+    table_off = inode_lba * 512
+    disk[table_off:table_off + len(table)] = table
     return len(files)
 
 

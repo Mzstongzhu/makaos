@@ -84,6 +84,14 @@ impl<T> SpinLock<T> {
         }
         SpinGuard { lock: self }
     }
+
+    /// Read the value without touching the lock flag.
+    ///
+    /// Only for fatal paths that may have been entered while this lock was
+    /// held: spinning here would deadlock and hide the original fault.
+    pub unsafe fn raw(&self) -> &T {
+        &*self.data.get()
+    }
 }
 
 pub struct SpinGuard<'a, T> {

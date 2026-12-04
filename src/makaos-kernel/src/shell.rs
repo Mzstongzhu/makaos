@@ -12,6 +12,7 @@
 //! ```
 
 use crate::commands::{self, Completion};
+use crate::hotkey;
 
 use crate::interrupts::{self, TICKS};
 use crate::keyboard::{self, Key};
@@ -111,13 +112,22 @@ impl Shell {
 
     // --- output ---------------------------------------------------------
 
-    pub fn print(&mut self, s: &str) {
-        // Mirror to the serial port. On a headless test rig the serial log is
-        // the only way to see what the shell said, and on real hardware it is
-        // the only way to capture output without a screenshot.
+    /// Mirror one line to the serial port.
+    ///
+    /// On a headless test rig the serial log is the only way to see what the
+    /// shell said, and on real hardware it is the only way to capture output
+    /// without a screenshot. Every `print*` variant goes through here so the
+    /// two channels cannot drift apart -- they did once: `ok`, `warn`, `err`
+    /// and `accent` skipped the mirror, so `calc 12 30` produced a visible
+    /// answer on screen and nothing at all in the log.
+    fn mirror(&self, s: &str) {
         if !s.is_empty() {
             crate::serial::log(s);
         }
+    }
+
+    pub fn print(&mut self, s: &str) {
+        self.mirror(s);
         self.print_colored(Color::LightGray, s);
     }
 
@@ -144,27 +154,27 @@ impl Shell {
     }
 
     pub fn ok(&mut self, s: &str) {
+        self.mirror(s);
         self.print_colored(Color::LightGreen, s);
     }
     pub fn warn(&mut self, s: &str) {
+        self.mirror(s);
         self.print_colored(Color::Yellow, s);
     }
     pub fn err(&mut self, s: &str) {
+        self.mirror(s);
         self.print_colored(Color::LightRed, s);
     }
     pub fn hint(&mut self, s: &str) {
-        if !s.is_empty() {
-            crate::serial::log(s);
-        }
+        self.mirror(s);
         self.print_colored(Color::DarkGray, s);
     }
     pub fn title(&mut self, s: &str) {
-        if !s.is_empty() {
-            crate::serial::log(s);
-        }
+        self.mirror(s);
         self.print_colored(Color::LightCyan, s);
     }
     pub fn accent(&mut self, s: &str) {
+        self.mirror(s);
         self.print_colored(Color::LightMagenta, s);
     }
     pub fn blank(&mut self) {
@@ -292,6 +302,15 @@ impl Shell {
         clock.push_u32(secs % 60);
         clock.push_str(" ");
         grid.text(0, WIDTH.saturating_sub(clock.len()), clock.as_str(), fg, bg);
+        if crate::keyboard::caps_on() {
+            grid.text(
+                0,
+                WIDTH.saturating_sub(clock.len() + 7),
+                " CAPS ",
+                Color::Yellow,
+                bg,
+            );
+        }
 
         grid.fill(1, b' ', Color::DarkGray, Color::DarkGray);
 
@@ -398,8 +417,10 @@ pub fn ask(prompt: &str) -> Line {
         sh.set_prompt(prompt);
         sh.input.len = 0;
         sh.force_redraw = true;
-        present(true);
     }
+    // `present` takes the same lock. Calling it while `sh` is still alive
+    // spins forever on a single core, which looks exactly like a dead shell.
+    present(true);
     loop {
         match keyboard::pop_key() {
             None => interrupts::sleep_until_key(),
@@ -480,6 +501,12 @@ pub fn main_loop() -> ! {
                 SHELL.lock().recall(false);
                 present(true);
             }
+            // Left/Right/Home/End and Ctrl+S arrive from the keyboard but the
+            // one-line prompt editor appends at the end, so they have nothing
+            // to move yet. They are ignored rather than repainting, and the
+            // editor that does use them (nano) reads keys itself.
+            Some(Key::Left) | Some(Key::Right) | Some(Key::Home) | Some(Key::End)
+            | Some(Key::CtrlS) => {}
             Some(Key::Tab) => {
                 let prefix = {
                     let sh = SHELL.lock();
@@ -518,24 +545,15 @@ pub fn main_loop() -> ! {
                 }
                 present(true);
             }
-            Some(Key::F1) => {
-                run_command(&Line::new());
+            // Combinations carry the index of their entry in the hotkey table.
+            Some(Key::Hotkey(index)) => {
+                hotkey::run_at(index);
                 present(true);
             }
-            Some(Key::F2) => {
-                commands::execute("about");
+            // Function keys use the same table, with no modifiers.
+            Some(k @ (Key::F1 | Key::F2 | Key::F3 | Key::F5 | Key::F10)) => {
+                hotkey::run_code(0, k.code());
                 present(true);
-            }
-            Some(Key::F3) => {
-                commands::execute("clear");
-                present(true);
-            }
-            Some(Key::F5) => {
-                commands::execute("sysinfo");
-                present(true);
-            }
-            Some(Key::F10) => {
-                commands::execute("reboot");
             }
             Some(Key::CtrlL) => {
                 commands::execute("clear");

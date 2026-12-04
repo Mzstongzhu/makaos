@@ -5,9 +5,9 @@
 //! character grid into that framebuffer using the 8x16 bitmap font, so the
 //! shell looks the same on old BIOS machines and on modern laptops.
 //!
-//! It also handles the awkward cases: the framebuffer is much larger than
-//! 640x400, so the text is drawn as a virtual 640x400 console centred in the
-//! middle of the screen.
+//! The 80x25 grid is drawn as a virtual 640x400 console centred on screen,
+//! magnified by the factor `video.rs` picked from the detected resolution so
+//! the text stays readable on high-DPI panels.
 
 use crate::font;
 use crate::hw;
@@ -23,6 +23,13 @@ static CLEARED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool:
 
 pub fn using_framebuffer() -> bool {
     unsafe { USING_FRAMEBUFFER }
+}
+
+/// Forget the "screen already cleared" flag so the next blit repaints every
+/// pixel. Called when the text scale changes: a smaller grid would otherwise
+/// leave the old, bigger glyphs visible around the edges.
+pub fn invalidate() {
+    CLEARED.store(false, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Const-friendly wrapper for ackend_name.
@@ -87,18 +94,6 @@ unsafe fn put_pixel(base: *mut u8, pitch: usize, bpp: u32, x: u32, y: u32, value
     }
 }
 
-/// Draw one glyph scaled 1:1 at pixel position (px, py).
-unsafe fn draw_glyph(base: *mut u8, pitch: usize, bpp: u32, ch: u8, px: u32, py: u32, fg: u32, bg: u32) {
-    let bitmap = font::glyph(ch);
-    for row in 0..16u32 {
-        let bits = bitmap[row as usize];
-        for col in 0..8u32 {
-            let set = (bits >> (7 - col)) & 1 == 1;
-            put_pixel(base, pitch, bpp, px + col, py + row, if set { fg } else { bg });
-        }
-    }
-}
-
 /// Repaint the whole 80x25 grid into the framebuffer.
 ///
 /// The virtual console is centred, and the area around it is filled with the
@@ -122,8 +117,13 @@ pub fn blit(grid: &[[Cell; WIDTH]; HEIGHT]) {
     // Only the first blit has to clear the whole screen: afterwards the
     // glyph drawing repaints every console cell anyway, and clearing a
     // 1280x800 surface pixel by pixel is slow enough to be visible.
-    let origin_x = width.saturating_sub(CONSOLE_W) / 2;
-    let origin_y = height.saturating_sub(CONSOLE_H) / 2;
+    // The display driver picks a magnification that makes the text readable
+    // on high-resolution panels; 1x on a small screen, up to 3x on 4K.
+    let scale = crate::video::scale().max(1) as u32;
+    let grid_w = CONSOLE_W * scale;
+    let grid_h = CONSOLE_H * scale;
+    let origin_x = width.saturating_sub(grid_w) / 2;
+    let origin_y = height.saturating_sub(grid_h) / 2;
 
     if !CLEARED.swap(true, core::sync::atomic::Ordering::Relaxed) {
         let bg = rgb(Color::Black);
@@ -142,12 +142,109 @@ pub fn blit(grid: &[[Cell; WIDTH]; HEIGHT]) {
                 let cell = grid[row][col];
                 let fg = rgb(Color(cell.attr & 0x0F));
                 let cell_bg = rgb(Color((cell.attr >> 4) & 0x0F));
-                let px = origin_x + col as u32 * 8;
-                let py = origin_y + row as u32 * 16;
-                if px + 8 > width || py + 16 > height {
+                let px = origin_x + col as u32 * 8 * scale;
+                let py = origin_y + row as u32 * 16 * scale;
+                if px + 8 * scale > width || py + 16 * scale > height {
                     continue;
                 }
-                draw_glyph(base, pitch, bpp, cell.ch, px, py, fg, cell_bg);
+                draw_glyph_scaled(base, pitch, bpp, cell.ch, px, py, fg, cell_bg, scale);
+            }
+        }
+    }
+}
+
+// --- fatal-error screen -------------------------------------------------
+
+const BLUE_SCREEN: u32 = 0x00_00_00_AA;
+const BLUE_TEXT: u32 = 0x00_FF_FF_FF;
+const BLUE_DETAIL: u32 = 0x00_DD_DD_DD;
+
+/// Draw one glyph enlarged by an integer factor.
+unsafe fn draw_glyph_scaled(
+    base: *mut u8, pitch: usize, bpp: u32, ch: u8,
+    px: u32, py: u32, fg: u32, bg: u32, scale: u32,
+) {
+    let bitmap = font::glyph(ch);
+    for row in 0..16u32 {
+        let bits = bitmap[row as usize];
+        for col in 0..8u32 {
+            let value = if (bits >> (7 - col)) & 1 == 1 { fg } else { bg };
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    put_pixel(base, pitch, bpp, px + col * scale + dx, py + row * scale + dy, value);
+                }
+            }
+        }
+    }
+}
+
+/// Paint a blue error screen without taking any lock.
+///
+/// The normal `blit` path locks `DISPLAY` and `SCREEN`. An exception can fire
+/// while either lock is held, so the fatal path reads the framebuffer
+/// description directly and writes pixels itself. On BIOS machines it uses
+/// the text buffer instead; on UEFI it never touches 0xB8000, which may not be
+/// mapped and could turn a reportable fault into a triple fault.
+pub fn fatal_screen(lines: &[&str]) {
+    let d = crate::hw::display_raw();
+    if d.present && d.address != 0 && d.bpp >= 24 && d.pitch != 0 {
+        let base = d.address as *mut u8;
+        let pitch = d.pitch as usize;
+        let bpp = d.bpp;
+        // Use the same magnification as the normal console, but shrink it if
+        // this screen cannot fit the whole blue-screen grid at that size.
+        let mut scale = crate::video::scale().max(1) as u32;
+        while scale > 1
+            && (d.width < WIDTH as u32 * 8 * scale || d.height < HEIGHT as u32 * 16 * scale)
+        {
+            scale -= 1;
+        }
+        let grid_w = WIDTH as u32 * 8 * scale;
+        let grid_h = HEIGHT as u32 * 16 * scale;
+        let origin_x = d.width.saturating_sub(grid_w) / 2;
+        let origin_y = d.height.saturating_sub(grid_h) / 2;
+
+        unsafe {
+            for y in 0..d.height {
+                for x in 0..d.width {
+                    put_pixel(base, pitch, bpp, x, y, BLUE_SCREEN);
+                }
+            }
+            for (row, line) in lines.iter().take(HEIGHT).enumerate() {
+                for (col, ch) in line.bytes().enumerate() {
+                    if col >= WIDTH {
+                        break;
+                    }
+                    let px = origin_x + col as u32 * 8 * scale;
+                    let py = origin_y + row as u32 * 16 * scale;
+                    if px >= d.width || py >= d.height {
+                        continue;
+                    }
+                    let fg = if row == 0 { BLUE_TEXT } else { BLUE_DETAIL };
+                    draw_glyph_scaled(base, pitch, bpp, ch, px, py, fg, BLUE_SCREEN, scale);
+                }
+            }
+        }
+        return;
+    }
+
+    if using_framebuffer() {
+        return;
+    }
+    unsafe {
+        let base = 0xB8000 as *mut u16;
+        // 0x1F20 = white on blue, blank cell.
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                core::ptr::write_volatile(base.add(y * WIDTH + x), 0x1F20);
+            }
+        }
+        for (row, line) in lines.iter().take(HEIGHT).enumerate() {
+            for (col, ch) in line.bytes().enumerate() {
+                if col >= WIDTH {
+                    break;
+                }
+                core::ptr::write_volatile(base.add(row * WIDTH + col), 0x1F00 | ch as u16);
             }
         }
     }

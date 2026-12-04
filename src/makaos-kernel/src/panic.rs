@@ -33,7 +33,7 @@ fn exception_name(vector: u64) -> &'static str {
 
 /// Verbose description that tells the reader whether the CPU supports what
 /// the kernel is trying to do.
-fn exception_advice(vector: u64) -> &'static str {
+pub fn advice(vector: u64) -> &'static str {
     match vector {
         6 => "The CPU rejected an instruction. It is missing a feature this kernel uses.",
         7 => "A device instruction failed. Usually a write to a non-existent port.",
@@ -46,14 +46,36 @@ fn exception_advice(vector: u64) -> &'static str {
 }
 
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    crate::fatal::fatal(
-        "KERNEL PANIC",
-        "An internal error occurred. See the serial log for details.",
-    )
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    use crate::text::String;
+
+    // The old handler threw away PanicInfo, so a panic only said "internal
+    // error". Keep the actual message and source location: they are usually
+    // the only clue about which check failed.
+    let mut msg = String::from_str("panic: ");
+    let _ = core::fmt::write(&mut msg, format_args!("{}", info.message()));
+    if let Some(loc) = info.location() {
+        msg.push_str(" at ");
+        msg.push_str(loc.file());
+        msg.push(b':');
+        msg.push_u32(loc.line());
+    }
+    crate::fatal::fatal("KERNEL PANIC", msg.as_str())
 }
 
-/// Called from the IDT fault stubs.
+/// Called from the IDT fault stubs when no CPU frame was captured.
 pub fn cpu_fault(vector: u64) -> ! {
-    crate::fatal::fatal(exception_name(vector), exception_advice(vector))
+    crate::fatal::fatal(exception_name(vector), advice(vector))
+}
+
+/// Called from the fault stubs that captured a CPU frame.
+pub fn fatal_fault(
+    vector: u64, code: u64, rip: u64, cs: u64, flags: u64, rsp: u64,
+    extra: u64, detail: &str,
+) -> ! {
+    crate::fatal::fatal_with(
+        exception_name(vector),
+        detail,
+        &crate::fatal::FaultInfo { vector, code, rip, cs, flags, rsp, extra },
+    )
 }

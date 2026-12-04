@@ -121,10 +121,10 @@ pub extern "C" fn irq1_body() {
     irq_ack(1);
 }
 
-/// Assembly entry for the timer interrupt.
-///
-/// The stub saves the caller-saved state, calls the body, restores it and
-/// leaves with `iretq`, which is what an interrupt gate requires.
+// Assembly entry for the timer interrupt.
+//
+// Each stub saves the caller-saved registers, calls the Rust body, restores
+// them and leaves with `iretq`, which is what an interrupt gate requires.
 core::arch::global_asm!(
     r#"
     .section .text
@@ -173,12 +173,206 @@ core::arch::global_asm!(
         pop rcx
         pop rax
         iretq
+
+    /* Page fault: the CPU pushes the error code before entering the gate, so
+     * the stack already holds a value a plain `extern "C" fn` would mistake
+     * for the return address. Read it, read cr2, and report both. */
+    .global page_fault_entry
+    page_fault_entry:
+        mov rdi, cr2
+        mov rsi, [rsp]
+        mov rdx, [rsp + 8]           /* rip */
+        mov rcx, [rsp + 16]          /* cs */
+        mov r8,  [rsp + 24]          /* rflags */
+        mov r9,  [rsp + 32]          /* rsp */
+        call page_fault_body
+        ud2
+
+    /* General protection fault: same error-code problem, but there is no cr2
+     * to read -- that is the whole point of #GP. A #GP raised inside the shell
+     * for the same reason a #PF would be is not diagnosable from a generic
+     * "invalid instruction ran" line, so report the pushed error code and the
+     * stack as the CPU left it: [rsp] is the error code, [rsp+8] the return
+     * RIP (or the interrupted RIP when the fault came from an interrupt gate),
+     * and the four values after that complete whichever frame it is. */
+    .global gp_fault_entry
+    gp_fault_entry:
+        mov rdi, [rsp]              /* error code */
+        mov rsi, [rsp + 8]          /* rip */
+        mov rdx, [rsp + 16]         /* cs */
+        mov rcx, [rsp + 24]         /* rflags */
+        mov r8,  [rsp + 32]         /* rsp */
+        mov r9,  [rsp + 40]         /* ss */
+        call gp_fault_body
+        ud2
+
+    /* Every other exception gets the same treatment: unpack the frame the CPU
+     * pushed, then call one Rust body. The old code installed plain Rust
+     * functions for these vectors, which is fine only for vectors that push
+     * no error code. For #DF, #TS, #NP, #SS, #AC, #MC and #CP the CPU had
+     * pushed a code, so the `ret` at the end of a plain function popped that
+     * code as its return address and jumped into garbage -- an instant triple
+     * fault with no blue screen at all. */
+    .macro FAULT_NO_CODE name, vec
+    .global \name
+    \name:
+        xor esi, esi                 /* no error code */
+        mov rdx, [rsp]               /* rip */
+        mov rcx, [rsp + 8]           /* cs */
+        mov r8,  [rsp + 16]          /* rflags */
+        mov r9,  [rsp + 24]          /* rsp */
+        mov rdi, \vec
+        call fault_frame_body
+        ud2
+    .endm
+
+    .macro FAULT_WITH_CODE name, vec
+    .global \name
+    \name:
+        mov rsi, [rsp]               /* error code */
+        mov rdx, [rsp + 8]           /* rip */
+        mov rcx, [rsp + 16]          /* cs */
+        mov r8,  [rsp + 24]          /* rflags */
+        mov r9,  [rsp + 32]          /* rsp */
+        mov rdi, \vec
+        call fault_frame_body
+        ud2
+    .endm
+
+    FAULT_NO_CODE f0, 0
+    FAULT_NO_CODE f1, 1
+    FAULT_NO_CODE f2, 2
+    FAULT_NO_CODE f3, 3
+    FAULT_NO_CODE f4, 4
+    FAULT_NO_CODE f5, 5
+    FAULT_NO_CODE f6, 6
+    FAULT_NO_CODE f7, 7
+    FAULT_NO_CODE f9, 9
+    FAULT_NO_CODE f16, 16
+    FAULT_NO_CODE f19, 19
+    FAULT_NO_CODE f20, 20
+    FAULT_WITH_CODE f8, 8
+    FAULT_WITH_CODE f10, 10
+    FAULT_WITH_CODE f11, 11
+    FAULT_WITH_CODE f12, 12
+    FAULT_WITH_CODE f17, 17
+    FAULT_WITH_CODE f18, 18
+    FAULT_WITH_CODE f21, 21
     "#
 );
+
+/// One body for all simple fault stubs above.
+#[no_mangle]
+pub extern "C" fn fault_frame_body(
+    vector: u64, code: u64, rip: u64, cs: u64, flags: u64, rsp: u64,
+) -> ! {
+    let mut s = crate::text::String::from_str("CPU exception vector ");
+    s.push_u64(vector);
+    s.push_str(" code=0x");
+    s.push_hex(code, 16);
+    crate::serial::log(s.as_str());
+
+    let mut t = crate::text::String::from_str("  rip=0x");
+    t.push_hex(rip, 16);
+    t.push_str(" cs=0x");
+    t.push_hex(cs, 4);
+    t.push_str(" rflags=0x");
+    t.push_hex(flags, 16);
+    t.push_str(" rsp=0x");
+    t.push_hex(rsp, 16);
+    crate::serial::log(t.as_str());
+
+    crate::panic::fatal_fault(
+        vector, code, rip, cs, flags, rsp, 0,
+        crate::panic::advice(vector),
+    )
+}
 
 extern "C" {
     fn irq0_entry();
     fn irq1_entry();
+    fn page_fault_entry();
+    fn gp_fault_entry();
+    fn f0(); fn f1(); fn f2(); fn f3(); fn f4(); fn f5(); fn f6(); fn f7();
+    fn f8(); fn f9(); fn f10(); fn f11(); fn f12(); fn f16(); fn f17();
+    fn f18(); fn f19(); fn f20(); fn f21();
+}
+
+/// Report a general protection fault with the frame the CPU left behind.
+///
+/// A #GP carries an error code, which is 0 for almost every software cause
+/// (privileged instruction, non-canonical address, segment limit) and a
+/// non-zero selector when the fault was raised while loading a segment. The
+/// instruction pointer is the useful part: it says exactly which instruction
+/// the CPU refused, which is what turns "a privileged or invalid instruction
+/// ran" into something actionable.
+#[no_mangle]
+pub extern "C" fn gp_fault_body(code: u64, rip: u64, cs: u64, flags: u64, rsp: u64, ss: u64) -> ! {
+    let mut s = crate::text::String::from_str("general protection fault at rip=0x");
+    s.push_hex(rip, 16);
+    s.push_str(" code=0x");
+    s.push_hex(code, 4);
+    crate::serial::log(s.as_str());
+
+    let mut t = crate::text::String::from_str("  cs=0x");
+    t.push_hex(cs, 4);
+    t.push_str(" rflags=0x");
+    t.push_hex(flags, 16);
+    t.push_str(" rsp=0x");
+    t.push_hex(rsp, 12);
+    t.push_str(" ss=0x");
+    t.push_hex(ss, 4);
+    crate::serial::log(t.as_str());
+
+    crate::panic::fatal_fault(
+        13, code, rip, cs, flags, rsp, 0, crate::panic::advice(13),
+    )
+}
+
+/// Report a page fault with the faulting address and the CPU's error code.
+///
+/// Without this, a page fault printed only "memory was accessed that is not
+/// mapped", which says nothing about *which* access. `cr2` holds the offending
+/// address and the error code says whether the access was a read or a write,
+/// whether it happened in kernel or user mode, and whether it was a protection
+/// violation rather than an absent page -- the difference between "the loader
+/// used the wrong address space" and "the loader forgot to map something".
+#[no_mangle]
+pub extern "C" fn page_fault_body(
+    fault_addr: u64, error_code: u64, rip: u64, cs: u64, flags: u64, rsp: u64,
+) -> ! {
+    let mut s = crate::text::String::from_str("page fault at 0x");
+    s.push_hex(fault_addr, 16);
+    s.push_str(" code=0x");
+    s.push_hex(error_code, 4);
+    crate::serial::log(s.as_str());
+
+    // Bit 0 is the access type: 1 = the page was present and the access was
+    // refused (a protection violation), 0 = there was no mapping at all. The
+    // two call for completely different fixes, and getting the polarity
+    // backwards sends you looking for a missing `map()` when the real problem
+    // is a write to a read-only page.
+    if error_code & 1 != 0 {
+        crate::serial::log("  protection violation (page was present)");
+    } else {
+        crate::serial::log("  page not present");
+    }
+    // Bit 1 is W/R: 1 = write, 0 = read. Bit 2 is U/S, so using bit 2 for
+    // the access type reports every kernel write as a read.
+    crate::serial::log(if error_code & 2 != 0 { "  write" } else { "  read" });
+    crate::serial::log(if error_code & 4 != 0 { "  user mode" } else { "  kernel mode" });
+    if error_code & 8 != 0 {
+        crate::serial::log("  (while delivering an interrupt)");
+    }
+    if error_code & 16 != 0 {
+        crate::serial::log("  (instruction fetch - the mapping is not executable)");
+    }
+    if error_code & 32 != 0 {
+        crate::serial::log("  (shadow stack)");
+    }
+    crate::panic::fatal_fault(
+        14, error_code, rip, cs, flags, rsp, fault_addr, crate::panic::advice(14),
+    )
 }
 
 /// Signal end-of-interrupt to the PIC(s).
@@ -191,23 +385,30 @@ pub fn irq_ack(irq: u8) {
     }
 }
 
-macro_rules! faults {
-    ($($name:ident => $vec:expr),* $(,)?) => {
-        $(
-            extern "C" fn $name() { crate::panic::cpu_fault($vec) }
-        )*
-        fn install_faults() {
-            unsafe {
-                $( IDT.entries[$vec].set($name as unsafe extern "C" fn()); )*
-            }
-        }
-    };
-}
-
-faults! {
-    f0 => 0, f1 => 1, f2 => 2, f3 => 3, f4 => 4, f5 => 5, f6 => 6, f7 => 7,
-    f8 => 8, f10 => 10, f11 => 11, f12 => 12, f13 => 13, f14 => 14,
-    f16 => 16, f17 => 17, f18 => 18, f19 => 19, f20 => 20, f21 => 21,
+/// All exception vectors with a captured frame, installed from the stubs
+/// generated in `global_asm!` above.
+fn install_faults() {
+    unsafe {
+        IDT.entries[0].set(f0 as unsafe extern "C" fn());
+        IDT.entries[1].set(f1 as unsafe extern "C" fn());
+        IDT.entries[2].set(f2 as unsafe extern "C" fn());
+        IDT.entries[3].set(f3 as unsafe extern "C" fn());
+        IDT.entries[4].set(f4 as unsafe extern "C" fn());
+        IDT.entries[5].set(f5 as unsafe extern "C" fn());
+        IDT.entries[6].set(f6 as unsafe extern "C" fn());
+        IDT.entries[7].set(f7 as unsafe extern "C" fn());
+        IDT.entries[8].set(f8 as unsafe extern "C" fn());
+        IDT.entries[9].set(f9 as unsafe extern "C" fn());
+        IDT.entries[10].set(f10 as unsafe extern "C" fn());
+        IDT.entries[11].set(f11 as unsafe extern "C" fn());
+        IDT.entries[12].set(f12 as unsafe extern "C" fn());
+        IDT.entries[16].set(f16 as unsafe extern "C" fn());
+        IDT.entries[17].set(f17 as unsafe extern "C" fn());
+        IDT.entries[18].set(f18 as unsafe extern "C" fn());
+        IDT.entries[19].set(f19 as unsafe extern "C" fn());
+        IDT.entries[20].set(f20 as unsafe extern "C" fn());
+        IDT.entries[21].set(f21 as unsafe extern "C" fn());
+    }
 }
 
 /// Install the IDT with the CPU exception handlers.
@@ -220,6 +421,13 @@ faults! {
 pub fn install_exception_handlers() {
     unsafe {
         install_faults();
+        // #PF and #GP both push an error code before entering the gate, so a
+        // bare `extern "C" fn` would take that error code for its return
+        // address and blame the wrong instruction. Each gets a stub that
+        // unpacks the frame first -- see `page_fault_entry` and
+        // `gp_fault_entry`.
+        IDT.entries[13].set(gp_fault_entry as unsafe extern "C" fn());
+        IDT.entries[14].set(page_fault_entry as unsafe extern "C" fn());
         let ptr = IdtPointer {
             limit: (core::mem::size_of::<Idt>() - 1) as u16,
             base: core::ptr::addr_of!(IDT) as u64,

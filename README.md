@@ -11,6 +11,12 @@
 **The source code in this repository was written by an AI model:
 DeepSeek V4.1 Flash, through the DeepSeek Harness.**
 
+**Later work, and the current source tree, were produced with HunYuan4 Flash
+(Hy4 Flash)**, an AI model working under the same maintainer's direction. That
+work includes the display driver, the fatal-error blue screen, the TTY shortcut
+configuration, and the project clean-up. HunYuan4 Flash is named in the
+copyright notice and in the system's `about` output.
+
 A human directed the work: chose the goals, ran the builds, tested on real
 hardware and against real firmware, reported what broke, and decided what to
 build next. The model wrote the code and the debugging. Every claim in this
@@ -56,11 +62,15 @@ locale.
 
 ## Getting it running
 
-The bootable image is `boot/makaos.img`, a 128 MiB raw disk image:
+Two raw disk images are shipped:
 
 ```
-boot/makaos.img     UEFI bootable disk image (FAT16 + Limine + kernel)
+boot/makaos.img      128 MiB, one FAT16 partition (system only)
+boot/makaos-usb.img  1 GiB, FAT16 system + FAT32 data partition
 ```
+
+Both are UEFI bootable. Use `makaos-usb.img` for a USB stick: its second
+partition is the X: drive that Windows can also read and write.
 
 ### QEMU
 
@@ -88,8 +98,27 @@ real IDE controller and full disk support.
 2. Attach `boot/makaos.img` as a hard disk.
 3. Boot.
 
-On real hardware, write the image to a USB stick with any raw image writer and
-select the UEFI boot entry.
+On real hardware, write `boot/makaos-usb.img` to a USB stick with a raw image
+writer, then select the UEFI boot entry. From an elevated PowerShell:
+
+```powershell
+D:\MAKAOS\src\tools\flash_usb.ps1 -DiskNumber 1
+```
+
+The script checks that the target is a USB disk, erases it, writes both
+partitions and prints the resulting layout afterwards. Always check the disk
+number first with `Get-Disk`; the wrong number destroys the wrong disk. From a
+standard-user session, double-click `src\tools\FLASH_USB.bat` and approve the
+administrator prompt instead; it opens the same script for disk 1.
+
+To rebuild the image with sample files on X::
+
+```powershell
+cd D:\MAKAOS\src
+python build_usb.py --seed hello.elf=examples\usbdata\hello.elf `
+                    --seed-dir examples\usbdata
+python tools\verify_usb.py 1
+```
 
 ---
 
@@ -101,10 +130,10 @@ Data survives a reboot.
 ```
 Sector 0        MBR + boot area (never touched by the filesystem)
 ...
-Sector 16384    MKFS superblock
-Sector 16385    inode table (64 entries)
-...
-                data blocks (1 KiB each)
+Sector 16384    MKFSv2 superblock
+Sector 16385    allocation bitmaps (block bitmap + inode bitmap)
+...             inode table (1024 entries of 96 bytes)
+...             data blocks (1 KiB each)
 ```
 
 The volume deliberately starts at sector 16384, well past the MBR, the
@@ -147,6 +176,7 @@ avoids a whole class of "file not found" confusion.
 | `format` | create a fresh MKFS volume (**erases all files**) | `format` |
 | `ls [path]` | list a directory | `ls`, `ls docs` |
 | `cat <file>` | print a file | `cat notes.txt` |
+| `nano <file>` | edit a text file full-screen | `nano notes.txt` |
 | `write <file> <text...>` | create or replace a file | `write notes.txt hello` |
 | `rm <name>` | delete a file or empty directory | `rm notes.txt` |
 | `mkdir <name>` | create a directory | `mkdir docs` |
@@ -158,8 +188,10 @@ avoids a whole class of "file not found" confusion.
 
 Aliases: `dir`, `type`, `del`, `erase`, `rmdir`, `md`, `chdir`, `usage`.
 
-File names are limited to 15 characters, ASCII only. There is no text editor:
-`write` stores the text given on the command line.
+File names are limited to 68 characters, ASCII only. `write` stores the text
+given on the command line; `nano` edits a file interactively, creating it on the
+first save. Its keys are arrows/Home/End/PgUp/PgDn to move, Enter and Backspace
+to edit, Ctrl+S (or F2) to save, and Esc (or F10) to quit.
 
 ### First run
 
@@ -245,9 +277,10 @@ Three threads, each owning one virtual terminal:
 
 | Command | Meaning |
 |---|---|
-| `threads` | list threads, with state and terminal |
+| `threads` (`ps`) | list threads, with state and terminal |
 | `tty 1` / `tty 2` / `tty 3` | switch terminal |
 | `spawn` | start a background demo thread on TTY2 |
+| `kill [id]` | end a background task, by id or on the current TTY |
 
 ```
 makaos> threads
@@ -256,6 +289,14 @@ makaos> threads
   1   2    ready    0 KiB  heartbeat
   2 of 3 thread slots in use
 ```
+
+`kill 1` stops that thread and frees its slot. `kill` with no argument does the
+same for the task bound to the terminal you are looking at. **Ctrl+Alt+Tab is
+that command**: it ends the background task on the active TTY, never the shell
+(thread 0). If the terminal has no background task, it says so instead of
+doing nothing. `run` and `xrun` execute a program inside the shell thread, so
+there is no separate process to interrupt there; those programs finish on
+their own.
 
 ### Why scheduling is cooperative
 
@@ -319,10 +360,17 @@ typedef struct {
     void     (*clear)(void);
     void     (*putc)(char c);
     uint64_t (*getc)(void);                // 0 when no key is waiting
+    void     (*exit)(void);                // leave with code 0
+    const char *(*version)(void);
+    const char *(*copyright)(void);
+    const char *(*license)(void);
 } makaos_api;
 
 void _start(const makaos_api *api);
 ```
+
+`exit` takes no arguments and returns code 0. A program that needs to report a
+value returns it from `program_main`; the unwinder records that value in `rax`.
 
 A direct function-pointer table was chosen over a trap interface because it
 needs no privilege transition, no IDT entry per service and no ABI negotiation:
@@ -427,7 +475,8 @@ command:
 ```
 MAKAOS 1.0  -  a small, quiet machine.
 ...
-Copyright (C) 2026 MAKAOS contributors
+With contributions from HunYuan4 Flash (Hy4 Flash).
+Copyright (C) 2026 MAKAOS contributors and HunYuan4 Flash
 License: 0BSD (use, copy, modify and distribute freely, without attribution)
 ```
 
@@ -452,6 +501,7 @@ Programs can show the same information: the service table exposes `version()`,
 |---|---|
 | `help` | list every command |
 | `help <name>` | explain one command |
+| `keys` (`hotkeys`, `binds`) | shortcut table and command cheat sheet |
 | `clear` (`cls`) | wipe the screen |
 | `about` | what MAKAOS is |
 
@@ -460,6 +510,7 @@ Programs can show the same information: the service table exposes `version()`,
 | Command | Meaning |
 |---|---|
 | `sysinfo` | CPU, memory, firmware, display |
+| `video` (`gfx`, `fb`, `screen`) | display driver: resolution, monitor, modes, text size |
 | `post` | hardware self test |
 | `lspci` | PCI devices on the bus |
 | `mem` | physical memory map |
@@ -467,6 +518,34 @@ Programs can show the same information: the service table exposes `version()`,
 | `date` | date and time from the CMOS clock |
 | `uptime` / `ticks` | how long the machine has been running |
 | `fingerprint` | short hardware fingerprint |
+| `kbdlog` | last 32 scancodes and what the driver decoded them into |
+
+`kbdlog clear` discards the recorded history. Press a key first, then run
+`kbdlog`; it is the quickest way to tell a keyboard that never sent a code from
+one that sent an unexpected one. The first line also reports whether Caps Lock
+is on.
+
+### Display
+
+`video` reports what the display driver found: the framebuffer resolution and
+pixel format, the monitor name and native resolution decoded from EDID, the
+preferred refresh rate, and the video modes Limine offered. This is also the
+quickest way to confirm that a real machine handed MAKAOS the mode you expected.
+
+The driver does not reprogram the GPU; it uses the mode the bootloader set up.
+It does choose a text magnification from the detected resolution so the 80x25
+console is not a tiny patch in the middle of a high-DPI screen:
+
+```
+video            show the display report
+video scale 1    original 8x16 characters
+video scale 2    twice as large (default on 1080p and up)
+video scale 3    largest, for high-resolution panels
+video scale auto go back to the detected default
+```
+
+The blue error screen uses the same magnification. On a BIOS boot with no
+linear framebuffer, `video` says so and scaling has no effect.
 
 ### Small tools
 
@@ -492,7 +571,8 @@ small number of files, and adding a command touches three of them.
 | `src/makaos-kernel/src/suggest.rs` | "did you mean" correction |
 | `src/makaos-kernel/src/shell.rs` | line editing, prompt, screen layout |
 | `src/makaos-kernel/src/vga.rs` | how text reaches the screen |
-| `src/makaos-kernel/src/keyboard.rs` | key mapping |
+| `src/makaos-kernel/src/keyboard.rs` | scancodes, modifier flags, key queue |
+| `src/makaos-kernel/src/hotkey.rs` | key-to-command mapping, shown by `keys` |
 
 ### Adding a command in three steps
 
@@ -584,18 +664,49 @@ both start that way and the keystroke made no progress.
 ---
 ### Keyboard shortcuts
 
-| Key | Meaning |
+Run `keys` to print this table on the machine. It is generated from
+`src/makaos-kernel/src/hotkey.rs`, the single place where keys, commands and
+names are defined. Shortcuts act on the shell unless the row says otherwise.
+
+| Key | Action |
 |---|---|
 | `Enter` | run the line |
 | `Backspace` | delete a character |
-| `Tab` | complete the command name |
+| `Tab` | complete a command name (insert spaces in `nano`) |
+| `Esc` | clear the line (quit `nano`) |
 | `Up` / `Down` | command history |
-| `Ctrl+L` | clear the screen |
-| `F1` | help |
-| `F2` | machine information |
-| `F3` | list files |
-| `F5` | refresh the screen |
-| `F10` | power off |
+| `PgUp` / `PgDn` | scroll output |
+| `Arrows`, `Home`, `End` | move the cursor in `nano` |
+| `Caps Lock` | toggle uppercase letters (LED and `CAPS` indicator follow it) |
+| `Shift` + letter | invert Caps Lock for that letter |
+| `F1` | `help` |
+| `F2` | `about` (save, inside `nano`) |
+| `F3` | `ls` |
+| `F5` | `sysinfo` |
+| `F10` | `reboot` (quit `nano`) |
+| `Ctrl+L` | `clear` |
+| `Ctrl+S` | save, inside `nano` only |
+| `Alt+F1` / `Alt+F2` / `Alt+F3` | switch to TTY1 / TTY2 / TTY3 |
+| `Ctrl+Alt+Tab` | end the background task on the active TTY (`kill`) |
+
+Modifier order is always Ctrl, Alt, Shift. `Ctrl+Alt+Tab` targets the task
+bound to the terminal on screen; it never stops the shell. See
+[Threads and terminals](#threads-and-terminals).
+
+### Command shorthands
+
+Aliases resolve to canonical commands, so they complete, correct and display
+like the long form. The most useful ones:
+
+| Short | Full | Short | Full |
+|---|---|---|---|
+| `?` | `help` | `cls` | `clear` |
+| `dir` | `ls` | `type` | `cat` |
+| `sys` / `uname` | `sysinfo` | `gfx` / `fb` / `screen` | `video` |
+| `ps` | `threads` | `kill` | `kill [id]` |
+| `pci` | `lspci` | `selftest` | `post` |
+| `hex` | `hexdump` | `fp` | `fingerprint` |
+| `restart` | `reboot` | `shutdown` / `poweroff` | `halt` |
 
 ---
 
@@ -625,11 +736,15 @@ No C compiler, no linker script generator, no xorriso.
 ```powershell
 rustup target add x86_64-unknown-none
 cd D:\MAKAOS\src\makaos-kernel
-cargo build --release        # 0 errors, 0 warnings
+cargo build --release        # builds cleanly; no_std static-access lint warnings remain
 
 cd D:\MAKAOS\src
 python mkefidisk.py --help
+python build_usb.py --help
 ```
+
+`mkefidisk.py` builds the single-partition system image; `build_usb.py` wraps
+it and adds the FAT32 data partition for a USB stick.
 
 `mkefidisk.py` writes a FAT16 partition containing:
 
@@ -688,15 +803,50 @@ Two drivers exist:
 
 ---
 
+### Crash reports
+
+An unhandled CPU exception or a Rust panic no longer leaves a frozen screen.
+The kernel paints a blue screen on whichever display the firmware actually
+provided -- the linear framebuffer on UEFI, the text buffer on BIOS -- and
+prints the same report to COM1:
+
+```
+MAKAOS - KERNEL FAULT
+Page fault (#PF)
+Page fault: memory was accessed that is not mapped.
+Vector: 0x0E (14)   Code: 0x0000000000000002
+RIP: 0x000000000040000A   CS: 0x0028
+RFLAGS: 0x0000000000010216   RSP: 0x00000000154DF378
+CR2 (faulting address): 0x0000000100000000
+--- last serial log lines ---
+...
+Machine halted. Reset or power off.
+```
+
+The last twelve log lines are kept in a small lock-free ring buffer, so the
+report still shows what happened immediately before the fault. Every
+exception stub unpacks the frame the CPU pushed: vectors that carry an error
+code (#DF, #TS, #NP, #SS, #AC, #MC, #GP, #PF, #CP) have their own assembly
+entry, because a plain Rust handler would `ret` through that error code and
+triple-fault before anything could be reported. The blue screen itself takes
+no locks, so it works even when the fault happened inside code holding one.
+
+---
+
 ## Known limitations
 
 * AHCI disk access is not finished; use the `pc` machine type, or real
   hardware with an IDE controller, for a persistent volume.
-* The framebuffer renders correctly but QEMU's `screendump` may not show it.
-* File names are ASCII, at most 15 characters.
-* No text editor: `write` takes the file contents from the command line.
+* Text scale 3 repaints millions of pixels per keystroke, so it is slower on
+  very large framebuffers. Use `video scale 2` if redraw feels sluggish.
+* File names are ASCII, at most 68 characters.
+* `nano` is a plain ASCII editor with an 8 KiB buffer; larger or binary files
+  are outside its reach.
 * A single directory tree, no permissions, no symlinks.
-* Maximum 64 files and directories in total.
+* Maximum 1024 files and directories in total.
+* Scheduling is cooperative: a program that loops forever without calling
+  `exit` still freezes the shell. No CPU exception occurs in that case, so
+  there is no error code to show on the blue screen.
 
 ---
 
@@ -725,6 +875,10 @@ OSASK is the primary technical reference for future development when the Haribot
 
 The implementation is developed with AI assistance under the maintainer's direction. MAKAOS is an independent project and is not an official OSASK or Haribote OS release.
 
+The current source tree also carries contributions from **HunYuan4 Flash
+(Hy4 Flash)**, an AI assistant working under the maintainer's direction. It is
+named in the copyright notice and shown by the system's `about` command.
+
 Third-party code, documentation, and assets remain subject to their respective licenses.
 
 ---
@@ -735,7 +889,7 @@ distribute it for any purpose, with or without a fee, and without being
 required to keep the copyright notice:
 
 ```
-Copyright (C) 2026 MAKAOS contributors
+Copyright (C) 2026 MAKAOS contributors and HunYuan4 Flash
 
 Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted.
@@ -779,6 +933,11 @@ combined distribution: the kernel is 0BSD, the bootloader stays BSD-2-Clause.
 **Written by:** DeepSeek V4.1 Flash, an AI model, driven through the DeepSeek
 Harness. A human set the goals, ran every build, tested on real firmware, and
 directed the debugging. See [How this code was written](#how-this-code-was-written).
+
+**Additional work by:** HunYuan4 Flash (Hy4 Flash), an AI model, which produced
+the display driver, fatal-error reporting, the TTY shortcut configuration and
+the project clean-up. HunYuan4 Flash is also named in the copyright line and in
+the `about` output.
 
 **Boot protocol:** the Limine bootloader, by Mintsuki and contributors. The
 protocol was reimplemented from the published specification (`limine.h`, 0BSD);

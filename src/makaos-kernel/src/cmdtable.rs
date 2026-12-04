@@ -8,12 +8,14 @@
 pub const TABLE: &[(&str, &str)] = &[
     // --- getting started -------------------------------------------------
     ("help", "list commands, or explain one: help <name>"),
+    ("keys", "keyboard shortcuts and command cheat sheet"),
     ("clear", "wipe the screen"),
     ("about", "what MAKAOS is and what it can do"),
     ("license", "the license this system is under"),
     ("credits", "third-party credits and provenance"),
     // --- machine information --------------------------------------------
     ("sysinfo", "CPU, memory, firmware and display"),
+    ("video", "display driver: resolution, monitor, modes, text scale"),
     ("post", "run a hardware self test and show results"),
     ("lspci", "list PCI devices found on the bus"),
     ("mem", "physical memory map and how much RAM is usable"),
@@ -35,6 +37,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("format", "create a fresh MKFS volume (erases all files)"),
     ("ls", "list a directory: ls [path]"),
     ("cat", "print a file: cat <file>"),
+    ("nano", "edit a text file: nano <file>"),
     ("write", "create or replace a file: write <file> <text...>"),
     ("rm", "delete a file or empty directory: rm <name>"),
     ("mkdir", "create a directory: mkdir <name>"),
@@ -45,6 +48,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("resetfs", "delete every file, keeping the volume formatted"),
     // --- threads and terminals --------------------------------------------
     ("threads", "list running threads"),
+    ("kill", "end a background task: kill [thread id]"),
+    ("kbdlog", "show the last keys the keyboard sent"),
     ("tty", "switch terminal: tty 1, tty 2 or tty 3"),
     ("spawn", "start a background demo thread: spawn [n]"),
     // --- X: the FAT32 data partition --------------------------------------
@@ -65,9 +70,15 @@ pub const TABLE: &[(&str, &str)] = &[
 /// Tab completion and typo correction know about them too.
 pub const ALIASES: &[(&str, &str)] = &[
     ("?", "help"),
+    ("hotkeys", "keys"),
+    ("binds", "keys"),
     ("cls", "clear"),
     ("sys", "sysinfo"),
     ("uname", "sysinfo"),
+    ("gfx", "video"),
+    ("fb", "video"),
+    ("screen", "video"),
+    ("resolution", "video"),
     ("selftest", "post"),
     ("pci", "lspci"),
     ("free", "mem"),
@@ -78,6 +89,9 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("sound", "beep"),
     ("dir", "ls"),
     ("type", "cat"),
+    ("ps", "threads"),
+    ("taskkill", "kill"),
+    ("endtask", "kill"),
     ("rmdir", "rm"),
     ("del", "rm"),
     ("erase", "rm"),
@@ -101,12 +115,15 @@ pub fn all_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Canonical name for a typed word, if it is a known command or alias.
+///
+/// An alias must resolve to its target here, not merely be recognised: the
+/// dispatcher matches on canonical names only. Returning the typed word made
+/// every alias in the table a no-op while `help` claimed it worked.
 pub fn resolve(word: &str) -> Option<&'static str> {
-    TABLE
-        .iter()
-        .map(|(n, _)| *n)
-        .chain(ALIASES.iter().map(|(n, _)| *n))
-        .find(|n| n.eq_ignore_ascii_case(word))
+    if let Some((_, target)) = ALIASES.iter().find(|(n, _)| n.eq_ignore_ascii_case(word)) {
+        return Some(*target);
+    }
+    TABLE.iter().map(|(n, _)| *n).find(|n| n.eq_ignore_ascii_case(word))
 }
 
 /// The command a given alias points at (used by `help <alias>`).

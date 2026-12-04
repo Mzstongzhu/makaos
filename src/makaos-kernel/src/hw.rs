@@ -5,6 +5,7 @@ use crate::text::String;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Display description taken from the Limine framebuffer response.
+#[derive(Clone, Copy)]
 pub struct DisplayInfo {
     pub present: bool,
     pub width: u32,
@@ -16,6 +17,14 @@ pub struct DisplayInfo {
 
 pub static DISPLAY: Mutex<DisplayInfo> =
     Mutex::new(DisplayInfo { present: false, width: 0, height: 0, bpp: 0, pitch: 0, address: 0 });
+
+/// Copy the display description without taking the lock.
+///
+/// The fatal-error screen reads this from inside an exception handler, which
+/// may have interrupted code that already held `DISPLAY`.
+pub fn display_raw() -> DisplayInfo {
+    unsafe { *DISPLAY.raw() }
+}
 
 pub static MEMORY_BYTES: AtomicU64 = AtomicU64::new(0);
 pub static MEM_ENTRIES: AtomicU64 = AtomicU64::new(0);

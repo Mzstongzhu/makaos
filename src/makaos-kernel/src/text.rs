@@ -104,6 +104,14 @@ impl String {
     }
 }
 
+/// Let `core::fmt` write panic messages into a fixed buffer without a heap.
+impl core::fmt::Write for String {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
+}
+
 /// Trim leading and trailing blanks.
 pub fn trim_left(s: &str) -> &str {
     s.trim_start_matches([' ', '\t'])
